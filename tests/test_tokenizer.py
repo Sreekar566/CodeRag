@@ -142,3 +142,26 @@ class TestTokenizer:
         truncated, count = truncate_text_to_tokens(None, 100)
         assert truncated == ""
         assert count == 0
+
+    def test_truncate_text_small_budget_never_exceeds_max_tokens(self):
+        text = "\n".join(f"x_{i} = {i}" for i in range(20))
+        for max_tok in (1, 3, 5, 8, 12, 20):
+            truncated, count = truncate_text_to_tokens(text, max_tokens=max_tok, preserve_lines=True)
+            assert count <= max_tok
+            assert count_tokens(truncated) <= max_tok
+            assert len(truncated) > 0
+
+    def test_truncate_text_leading_blank_lines_not_empty_suffix(self):
+        text = "\n\n\n" + " ".join(f"token_{i}" for i in range(50))
+        truncated, count = truncate_text_to_tokens(text, max_tokens=15, preserve_lines=True)
+        assert count <= 15
+        assert count_tokens(truncated) <= 15
+        assert "token_0" in truncated
+
+    def test_truncate_text_heuristic_fallback_respects_budget(self):
+        text = " ".join(["a"] * 100)
+        with patch("src.rag.tokenizer.get_encoding", return_value=None):
+            truncated, count = truncate_text_to_tokens(text, max_tokens=10, preserve_lines=False)
+            assert count <= 10
+            assert count_tokens(truncated) <= 10
+            assert len(truncated) > 0

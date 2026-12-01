@@ -101,7 +101,7 @@ class TestContextAssembler:
         assert res.truncated_count == 1
         assert res.chunks[1].get("truncated") is True
         assert "[Truncated]" in res.formatted_context
-        assert res.total_tokens <= 170
+        assert res.total_tokens <= 150
 
     def test_reorder_for_attention(self):
         # Test lost-in-the-middle alternating placement
@@ -126,3 +126,92 @@ class TestContextAssembler:
         res = assemble_context("test", chunks, max_tokens=500)
         assert res.selected_count == 1
         assert res.total_tokens > 0
+
+    def test_assemble_strict_budget_with_long_metadata_truncation(self):
+        small_chunk = {
+            "path": "app/short.py",
+            "start_line": 1,
+            "end_line": 5,
+            "language": "python",
+            "text": "x = 1\ny = 2",
+            "similarity": 0.9,
+        }
+        large_chunk = {
+            "path": "services/auth/providers/oauth2/enterprise_sso_handler.py",
+            "repo": "organization-name/enterprise-platform-backend",
+            "start_line": 1,
+            "end_line": 100,
+            "language": "python",
+            "text": "\n".join(f"var_{i} = {i}" for i in range(50)),
+            "similarity": 0.8,
+        }
+        assembler = ContextAssembler(
+            max_context_tokens=90,
+            allow_truncation=True,
+            rerank=False,
+            merge_overlapping=False,
+            reorder_lost_in_the_middle=False,
+        )
+        res = assembler.assemble("query", [small_chunk, large_chunk])
+        assert res.total_tokens <= 90
+        assert res.selected_count >= 1
+
+    def test_assemble_skips_truncated_chunk_when_header_exceeds_remaining_budget(self):
+        first_chunk = {
+            "path": "a.py",
+            "start_line": 1,
+            "end_line": 2,
+            "language": "python",
+            "text": "a = 1",
+            "similarity": 0.95,
+        }
+        huge_header_chunk = {
+            "path": "/".join(["nested_module_directory"] * 8) + "/file.py",
+            "repo": "very_long_organization_name/very_long_repository_name",
+            "start_line": 1,
+            "end_line": 200,
+            "language": "python",
+            "text": "\n".join(f"line_{i} = {i}" for i in range(100)),
+            "similarity": 0.85,
+        }
+        assembler = ContextAssembler(
+            max_context_tokens=85,
+            allow_truncation=True,
+            min_chunk_tokens=50,
+            rerank=False,
+            merge_overlapping=False,
+            reorder_lost_in_the_middle=False,
+        )
+        res = assembler.assemble("query", [first_chunk, huge_header_chunk])
+        assert res.total_tokens <= 85
+        assert res.selected_count == 1
+        assert res.truncated_count == 0
+        assert res.dropped_count == 1
+
+    def test_assemble_dropped_count_after_merging_overlapping_chunks(self):
+        c1 = {
+            "path": "app/routes.py",
+            "start_line": 1,
+            "end_line": 5,
+            "language": "python",
+            "text": "l1\nl2\nl3\nl4\nl5",
+            "similarity": 0.9,
+        }
+        c2 = {
+            "path": "app/routes.py",
+            "start_line": 4,
+            "end_line": 8,
+            "language": "python",
+            "text": "l4\nl5\nl6\nl7\nl8",
+            "similarity": 0.85,
+        }
+        assembler = ContextAssembler(
+            max_context_tokens=500,
+            rerank=False,
+            merge_overlapping=True,
+            reorder_lost_in_the_middle=False,
+        )
+        res = assembler.assemble("query", [c1, c2])
+        assert res.retrieved_count == 2
+        assert res.selected_count == 1
+        assert res.dropped_count == 0

@@ -48,6 +48,30 @@ def count_tokens(text: str, encoding_name: str = DEFAULT_ENCODING) -> int:
     return max(1, len(tokens))
 
 
+def _truncate_heuristic(
+    text: str,
+    max_tokens: int,
+    encoding_name: str = DEFAULT_ENCODING,
+) -> tuple[str, int]:
+    """Truncate text to at most max_tokens using binary search when tiktoken is unavailable."""
+    if not text or max_tokens <= 0:
+        return "", 0
+
+    low, high = 0, len(text)
+    best = ""
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = text[:mid]
+        cnt = count_tokens(candidate, encoding_name=encoding_name)
+        if cnt <= max_tokens:
+            best = candidate
+            low = mid + 1
+        else:
+            high = mid - 1
+
+    return best, count_tokens(best, encoding_name=encoding_name)
+
+
 def truncate_text_to_tokens(
     text: str,
     max_tokens: int,
@@ -56,12 +80,12 @@ def truncate_text_to_tokens(
 ) -> tuple[str, int]:
     """
     Truncate text so its token count does not exceed `max_tokens`.
-    
+
     If `preserve_lines` is True, truncates at clean line boundaries when possible.
     Returns:
         tuple of (truncated_text, token_count)
     """
-    if text is None or max_tokens <= 0:
+    if not text or max_tokens <= 0:
         return "", 0
 
     current_tokens = count_tokens(text, encoding_name=encoding_name)
@@ -71,42 +95,51 @@ def truncate_text_to_tokens(
     enc = get_encoding(encoding_name)
 
     if preserve_lines and "\n" in text:
-        lines = text.splitlines(keepends=True)
-        kept_lines: list[str] = []
-        accumulated_text = ""
-
         truncation_suffix = "\n... [truncated to fit token limit]"
         suffix_tokens = count_tokens(truncation_suffix, encoding_name=encoding_name)
-        effective_limit = max(1, max_tokens - suffix_tokens)
 
-        for line in lines:
-            candidate = accumulated_text + line
-            cand_tokens = count_tokens(candidate, encoding_name=encoding_name)
-            if cand_tokens <= effective_limit:
-                kept_lines.append(line)
-                accumulated_text = candidate
-            else:
-                break
+        if max_tokens > suffix_tokens:
+            lines = text.splitlines(keepends=True)
+            kept_lines: list[str] = []
+            accumulated_text = ""
+            effective_limit = max_tokens - suffix_tokens
 
-        if kept_lines:
-            truncated = "".join(kept_lines).rstrip() + truncation_suffix
-            actual_count = count_tokens(truncated, encoding_name=encoding_name)
-            return truncated, actual_count
+            for line in lines:
+                candidate = accumulated_text + line
+                cand_tokens = count_tokens(candidate, encoding_name=encoding_name)
+                if cand_tokens <= effective_limit:
+                    kept_lines.append(line)
+                    accumulated_text = candidate
+                else:
+                    break
+
+            while kept_lines:
+                body = "".join(kept_lines).rstrip()
+                if not body.strip():
+                    kept_lines = []
+                    break
+                truncated = body + truncation_suffix
+                actual_count = count_tokens(truncated, encoding_name=encoding_name)
+                if actual_count <= max_tokens:
+                    return truncated, actual_count
+                kept_lines.pop()
 
     # Token-level truncation if lines cannot be preserved or line-preserving produced nothing
     if enc is not None:
         try:
             token_ids = enc.encode(text, disallowed_special=())
-            truncated_ids = token_ids[:max_tokens]
-            decoded = enc.decode(truncated_ids)
-            return decoded, len(truncated_ids)
+            limit = min(max_tokens, len(token_ids))
+            while limit > 0:
+                decoded = enc.decode(token_ids[:limit])
+                actual_count = count_tokens(decoded, encoding_name=encoding_name)
+                if actual_count <= max_tokens:
+                    return decoded, actual_count
+                limit -= max(1, actual_count - max_tokens)
+            return "", 0
         except Exception:
             pass
 
-    # Heuristic fallback: approx 3.8 chars per token
-    char_limit = int(max_tokens * 3.8)
-    truncated = text[:char_limit]
-    return truncated, count_tokens(truncated, encoding_name=encoding_name)
+    return _truncate_heuristic(text, max_tokens=max_tokens, encoding_name=encoding_name)
 
 
 def estimate_chunk_tokens(chunk: dict[str, Any], encoding_name: str = DEFAULT_ENCODING) -> int:

@@ -11,7 +11,7 @@ from typing import Any
 
 from src.rag.prompt import format_code_context
 from src.rag.reranker import rerank_chunks
-from src.rag.tokenizer import count_tokens, estimate_chunk_tokens, truncate_text_to_tokens
+from src.rag.tokenizer import count_tokens, truncate_text_to_tokens
 
 logger = logging.getLogger(__name__)
 
@@ -144,41 +144,59 @@ class ContextAssembler:
         else:
             candidates = [c.copy() for c in retrieved_chunks]
 
-        # Step 2: Greedily select chunks within token budget
+        # Step 2: Greedily select chunks within strict formatted token budget
         selected: list[dict[str, Any]] = []
         accumulated_tokens = 0
         truncated_count = 0
 
-        for chunk in candidates:
-            chunk_tokens = estimate_chunk_tokens(chunk)
+        if budget > 0:
+            for chunk in candidates:
+                formatted_candidate_tokens = count_tokens(format_code_context([*selected, chunk]))
 
-            if accumulated_tokens + chunk_tokens <= budget:
-                selected.append(chunk)
-                accumulated_tokens += chunk_tokens
-            else:
-                remaining_budget = budget - accumulated_tokens
-                if self.allow_truncation and remaining_budget >= self.min_chunk_tokens:
-                    # Truncate text of this chunk to fit remainder
-                    header_cost = estimate_chunk_tokens({**chunk, "text": ""})
-                    available_for_text = max(10, remaining_budget - header_cost)
-                    truncated_text, _ = truncate_text_to_tokens(
-                        chunk.get("text", ""),
-                        max_tokens=available_for_text,
-                        preserve_lines=True,
-                    )
+                if formatted_candidate_tokens <= budget:
+                    selected.append(chunk)
+                    accumulated_tokens = formatted_candidate_tokens
+                else:
+                    remaining_budget = budget - accumulated_tokens
+                    if self.allow_truncation and remaining_budget >= self.min_chunk_tokens:
+                        # Measure exact overhead of formatting this truncated chunk in context
+                        truncated_probe = {**chunk, "text": "", "truncated": True}
+                        header_overhead = count_tokens(
+                            format_code_context([*selected, truncated_probe])
+                        )
+                        available_for_text = budget - header_overhead
 
-                    truncated_chunk = chunk.copy()
-                    truncated_chunk["text"] = truncated_text
-                    truncated_chunk["truncated"] = True
-                    truncated_chunk_tokens = estimate_chunk_tokens(truncated_chunk)
+                        if available_for_text > 0:
+                            raw_text = chunk.get("text") or ""
+                            truncated_text, _ = truncate_text_to_tokens(
+                                raw_text,
+                                max_tokens=available_for_text,
+                                preserve_lines=True,
+                            )
+                            while truncated_text.strip():
+                                truncated_chunk = chunk.copy()
+                                truncated_chunk["text"] = truncated_text
+                                truncated_chunk["truncated"] = True
+                                total_with_truncated = count_tokens(
+                                    format_code_context([*selected, truncated_chunk])
+                                )
+                                if total_with_truncated <= budget:
+                                    selected.append(truncated_chunk)
+                                    accumulated_tokens = total_with_truncated
+                                    truncated_count += 1
+                                    break
+                                available_for_text -= max(1, total_with_truncated - budget)
+                                if available_for_text <= 0:
+                                    break
+                                truncated_text, _ = truncate_text_to_tokens(
+                                    raw_text,
+                                    max_tokens=available_for_text,
+                                    preserve_lines=True,
+                                )
+                    # Stop selecting further chunks as budget is exhausted
+                    break
 
-                    selected.append(truncated_chunk)
-                    accumulated_tokens += truncated_chunk_tokens
-                    truncated_count += 1
-                # Stop selecting further chunks as budget is exhausted
-                break
-
-        dropped_count = retrieved_count - len(selected)
+        dropped_count = max(0, len(candidates) - len(selected))
 
         # Step 3: Attention optimization (Lost in the middle)
         was_reordered = False
