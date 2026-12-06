@@ -102,8 +102,8 @@ def create_app() -> FastAPI:
     @app.get("/", tags=["General"], summary="API Root Overview")
     def root() -> dict[str, Any]:
         return {
-            "name": "AI Codebase Intelligence API",
-            "version": "0.1.0",
+            "name": settings.app_name,
+            "version": settings.app_version,
             "status": "online",
             "documentation": "/docs",
             "endpoints": {

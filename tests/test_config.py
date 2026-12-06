@@ -362,3 +362,128 @@ def test_module_settings_propagation(monkeypatch):
 
     assert get_embedding_model_name() == "sentence-transformers/all-MiniLM-L6-v2"
 
+
+def test_runtime_storage_and_registry_settings_propagation(monkeypatch, tmp_path):
+    """Verify chroma_store and registry resolve Settings dynamically after import."""
+    import src.storage.chroma_store as chroma_mod
+    import src.registry.registry as reg_mod
+    import src.registry as reg_pkg
+
+    custom_chroma = str(tmp_path / "dyn_chroma")
+    custom_registry = str(tmp_path / "dyn_registry.json")
+
+    monkeypatch.setenv("CHROMA_PERSIST_DIRECTORY", custom_chroma)
+    monkeypatch.setenv("DEFAULT_COLLECTION_NAME", "custom-col-99")
+    monkeypatch.setenv("STORAGE_BATCH_SIZE", "42")
+    monkeypatch.setenv("REGISTRY_PATH", custom_registry)
+
+    assert chroma_mod.get_default_chroma_path() == custom_chroma
+    assert chroma_mod.get_default_collection_name() == "custom-col-99"
+    assert chroma_mod.get_storage_batch_size() == 42
+    assert chroma_mod.DEFAULT_CHROMA_PATH == custom_chroma
+    assert chroma_mod.DEFAULT_COLLECTION_NAME == "custom-col-99"
+    assert chroma_mod.BATCH_SIZE == 42
+
+    store = chroma_mod.get_vector_store()
+    assert store.persist_directory == custom_chroma
+    assert store.default_collection == "custom-col-99"
+
+    # Explicit None still produces ephemeral in-memory client
+    ephemeral = chroma_mod.ChromaVectorStore(persist_directory=None)
+    assert ephemeral.persist_directory is None
+
+    with pytest.raises(ValueError, match="batch_size must be >= 1"):
+        chroma_mod.ChromaVectorStore(persist_directory=None, batch_size=0)
+
+    assert reg_mod.get_default_registry_path() == custom_registry
+    assert reg_mod.DEFAULT_REGISTRY_PATH == custom_registry
+    assert reg_pkg.DEFAULT_REGISTRY_PATH == custom_registry
+
+    reg_instance = reg_mod.RepoRegistry()
+    assert reg_instance.storage_path == custom_registry
+
+    global_reg = reg_mod.get_repo_registry()
+    assert global_reg.storage_path == custom_registry
+
+    # Explicit None still creates an in-memory registry
+    mem_reg = reg_mod.RepoRegistry(storage_path=None)
+    assert mem_reg.storage_path is None
+
+
+def test_runtime_github_gemini_and_api_root_settings_propagation(monkeypatch):
+    """Verify github_client, gemini, and FastAPI root metadata reflect runtime Settings."""
+    from unittest.mock import MagicMock, patch
+    import src.ingestion.github_client as gh_mod
+    import src.llm.gemini as gemini_mod
+    from src.api.app import create_app
+
+    monkeypatch.setenv("GITHUB_API_BASE", "https://github.enterprise.local/api/v3/")
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-pro")
+    monkeypatch.setenv("APP_NAME", "Custom CodeRag")
+    monkeypatch.setenv("APP_VERSION", "2.4.0")
+
+    assert gh_mod.get_github_api_base() == "https://github.enterprise.local/api/v3"
+    assert gh_mod.GITHUB_API_BASE == "https://github.enterprise.local/api/v3"
+    assert gemini_mod.get_default_gemini_model() == "gemini-2.5-pro"
+    assert gemini_mod.DEFAULT_GEMINI_MODEL == "gemini-2.5-pro"
+
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"default_branch": "develop"}
+    with patch("requests.get", return_value=mock_resp) as mock_get:
+        branch = gh_mod.get_default_branch("octo", "app", token="test_tok")
+        assert branch == "develop"
+        mock_get.assert_called_once_with(
+            "https://github.enterprise.local/api/v3/repos/octo/app",
+            headers={"Authorization": "token test_tok"},
+        )
+
+    with pytest.raises(ValueError, match="Repository owner cannot be empty"):
+        gh_mod.get_default_branch("  ", "app")
+    with pytest.raises(ValueError, match="File path cannot be empty"):
+        gh_mod.get_file_content("octo", "app", "  ")
+
+    client = TestClient(create_app())
+    root_res = client.get("/")
+    assert root_res.status_code == 200
+    assert root_res.json()["name"] == "Custom CodeRag"
+    assert root_res.json()["version"] == "2.4.0"
+
+
+def test_cli_and_ui_settings_and_input_validation(monkeypatch, capsys):
+    """Verify CLI/UI respect runtime settings and reject invalid arguments cleanly."""
+    from src.cli.main import build_parser, main as cli_main
+    from src.ui.main import parse_args as ui_parse_args
+
+    # CLI query --max-tokens defaults to None so MAX_CONTEXT_TOKENS applies
+    parser = build_parser()
+    parsed = parser.parse_args(["query", "Where is config?"])
+    assert parsed.max_tokens is None
+
+    # Invalid CLI arguments fail cleanly with exit code 1
+    assert cli_main(["query", "   "]) == 1
+    assert "Question cannot be empty" in capsys.readouterr().err
+
+    assert cli_main(["query", "valid question", "--top-k", "0"]) == 1
+    assert "--top-k must be at least 1" in capsys.readouterr().err
+
+    assert cli_main(["query", "valid question", "--max-tokens", "16"]) == 1
+    assert "--max-tokens must be at least 64" in capsys.readouterr().err
+
+    assert cli_main(["metrics", "--queries", "--limit", "0"]) == 1
+    assert "--limit must be at least 1" in capsys.readouterr().err
+
+    assert cli_main(["audit", "owner/repo", "--limit", "-5"]) == 1
+    assert "--limit must be at least 1" in capsys.readouterr().err
+
+    # UI runner honors API_BASE_URL and validates port and URL scheme
+    monkeypatch.setenv("API_BASE_URL", "http://api-svc:8123")
+    ui_args = ui_parse_args([])
+    assert ui_args.api_url == "http://api-svc:8123"
+
+    with pytest.raises(SystemExit):
+        ui_parse_args(["--port", "70000"])
+    with pytest.raises(SystemExit):
+        ui_parse_args(["--api-url", "ftp://invalid"])
+
+

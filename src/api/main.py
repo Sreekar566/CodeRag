@@ -23,9 +23,16 @@ def main() -> None:
 
     args = parser.parse_args()
 
+    if not args.host or not args.host.strip():
+        parser.error("--host cannot be empty or whitespace")
+    if not (1 <= args.port <= 65535):
+        parser.error(f"--port must be between 1 and 65535, got {args.port}")
+    if args.workers < 1:
+        parser.error(f"--workers must be at least 1, got {args.workers}")
+
     uvicorn.run(
         "src.api.app:app",
-        host=args.host,
+        host=args.host.strip(),
         port=args.port,
         reload=args.reload,
         workers=args.workers,

@@ -12,7 +12,9 @@ from google.genai import types
 from src.config import get_settings
 from src.llm.base import LLMProvider, LLMResponse
 
-DEFAULT_GEMINI_MODEL = get_settings().gemini_model
+def get_default_gemini_model() -> str:
+    """Resolve configured Gemini model identifier from active Settings."""
+    return get_settings().gemini_model
 
 
 class GeminiLLMProvider(LLMProvider):
@@ -85,3 +87,10 @@ class GeminiLLMProvider(LLMProvider):
             total_tokens=total_tokens,
             metadata={"raw_response": response},
         )
+
+
+def __getattr__(name: str) -> Any:
+    """Support lazy lookup of legacy module-level DEFAULT_GEMINI_MODEL constant."""
+    if name == "DEFAULT_GEMINI_MODEL":
+        return get_default_gemini_model()
+    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")

@@ -177,6 +177,16 @@ def handle_repos(args: argparse.Namespace) -> int:
 
 def handle_query(args: argparse.Namespace) -> int:
     """Query indexed codebases with grounded file & line citations."""
+    if not args.question or not args.question.strip():
+        print("Error: Question cannot be empty or whitespace.", file=sys.stderr)
+        return 1
+    if args.top_k < 1:
+        print(f"Error: --top-k must be at least 1, got {args.top_k}.", file=sys.stderr)
+        return 1
+    if args.max_tokens is not None and args.max_tokens < 64:
+        print(f"Error: --max-tokens must be at least 64, got {args.max_tokens}.", file=sys.stderr)
+        return 1
+
     target_repos = []
     if args.repos:
         target_repos = [r.strip() for r in args.repos.split(",") if r.strip()]
@@ -581,6 +591,9 @@ def _render_queries_table(queries: list[dict[str, Any]]) -> int:
 
 def handle_metrics(args: argparse.Namespace) -> int:
     """Inspect and display system telemetry, latency profiling, token spend, or Prometheus metrics."""
+    if args.limit is not None and args.limit < 1:
+        print(f"Error: --limit must be at least 1, got {args.limit}.", file=sys.stderr)
+        return 1
     if args.api_url:
         from src.ui.client import ApiClient, ApiClientError
 
@@ -650,6 +663,9 @@ def handle_metrics(args: argparse.Namespace) -> int:
 
 def handle_audit(args: argparse.Namespace) -> int:
     """Inspect file-filtering transparency audit log for an indexed repository."""
+    if args.limit is not None and args.limit < 1:
+        print(f"Error: --limit must be at least 1, got {args.limit}.", file=sys.stderr)
+        return 1
     try:
         owner, repo = parse_repo_arg(args.repo)
     except ValueError as exc:
@@ -1228,8 +1244,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_query.add_argument(
         "--max-tokens",
         type=int,
-        default=2048,
-        help="Maximum prompt token budget for code context",
+        default=None,
+        help="Maximum prompt token budget for code context (defaults to MAX_CONTEXT_TOKENS setting)",
     )
     p_query.add_argument(
         "--no-rerank",

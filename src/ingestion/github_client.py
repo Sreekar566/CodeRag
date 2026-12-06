@@ -7,7 +7,20 @@ import requests
 
 from src.config import get_settings
 
-GITHUB_API_BASE = get_settings().github_api_base
+def get_github_api_base() -> str:
+    """Resolve the configured GitHub REST API base URL from active Settings."""
+    return get_settings().github_api_base
+
+
+def _validate_owner_repo(owner: str, repo: str) -> tuple[str, str]:
+    """Validate and normalize GitHub repository owner and name."""
+    clean_owner = owner.strip() if isinstance(owner, str) else ""
+    clean_repo = repo.strip() if isinstance(repo, str) else ""
+    if not clean_owner:
+        raise ValueError("Repository owner cannot be empty.")
+    if not clean_repo:
+        raise ValueError("Repository name cannot be empty.")
+    return clean_owner, clean_repo
 
 
 def get_auth_headers(token: str | None = None) -> dict[str, str]:
@@ -31,14 +44,16 @@ def get_repo_tree(
     Returns a list of dicts like:
         {"path": "app/routes.py", "type": "blob", "sha": "..."}
     """
-    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/git/trees/{branch}"
+    clean_owner, clean_repo = _validate_owner_repo(owner, repo)
+    clean_branch = branch.strip() if isinstance(branch, str) and branch.strip() else "main"
+    url = f"{get_github_api_base()}/repos/{clean_owner}/{clean_repo}/git/trees/{clean_branch}"
     params = {"recursive": "1"}
     headers = get_auth_headers(token)
 
     response = requests.get(url, headers=headers, params=params)
 
     if response.status_code == 404:
-        raise ValueError(f"Repo or branch not found: {owner}/{repo}@{branch}")
+        raise ValueError(f"Repo or branch not found: {clean_owner}/{clean_repo}@{clean_branch}")
     if response.status_code == 403:
         raise RuntimeError("Rate limit hit or access forbidden")
     response.raise_for_status()  # catches any other unexpected error
@@ -62,13 +77,17 @@ def get_file_content(
 
     Returns the file content as a string, or None if it's binary/undecodable.
     """
-    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/contents/{path}"
+    clean_owner, clean_repo = _validate_owner_repo(owner, repo)
+    clean_path = path.strip() if isinstance(path, str) else ""
+    if not clean_path:
+        raise ValueError("File path cannot be empty.")
+    url = f"{get_github_api_base()}/repos/{clean_owner}/{clean_repo}/contents/{clean_path}"
     headers = get_auth_headers(token)
 
     response = requests.get(url, headers=headers)
 
     if response.status_code == 404:
-        raise ValueError(f"File not found: {path}")
+        raise ValueError(f"File not found: {clean_path}")
     if response.status_code == 403:
         raise RuntimeError("Rate limit hit or access forbidden")
     response.raise_for_status()
@@ -90,12 +109,13 @@ def get_default_branch(owner: str, repo: str, token: str | None = None) -> str:
     Fetch the default branch for a GitHub repository.
     Returns the branch name (e.g., 'main' or 'master').
     """
-    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}"
+    clean_owner, clean_repo = _validate_owner_repo(owner, repo)
+    url = f"{get_github_api_base()}/repos/{clean_owner}/{clean_repo}"
     headers = get_auth_headers(token)
 
     response = requests.get(url, headers=headers)
     if response.status_code == 404:
-        raise ValueError(f"Repo not found: {owner}/{repo}")
+        raise ValueError(f"Repo not found: {clean_owner}/{clean_repo}")
     if response.status_code == 403:
         raise RuntimeError("Rate limit hit or access forbidden")
     response.raise_for_status()
@@ -108,18 +128,27 @@ def get_latest_commit_sha(owner: str, repo: str, token: str | None = None, branc
     """
     Fetch the latest commit SHA for a specific branch of a GitHub repository.
     """
-    url = f"{GITHUB_API_BASE}/repos/{owner}/{repo}/commits/{branch}"
+    clean_owner, clean_repo = _validate_owner_repo(owner, repo)
+    clean_branch = branch.strip() if isinstance(branch, str) and branch.strip() else "main"
+    url = f"{get_github_api_base()}/repos/{clean_owner}/{clean_repo}/commits/{clean_branch}"
     headers = get_auth_headers(token)
 
     response = requests.get(url, headers=headers)
     if response.status_code == 404:
-        raise ValueError(f"Repo or branch not found: {owner}/{repo}@{branch}")
+        raise ValueError(f"Repo or branch not found: {clean_owner}/{clean_repo}@{clean_branch}")
     if response.status_code == 403:
         raise RuntimeError("Rate limit hit or access forbidden")
     response.raise_for_status()
 
     data = response.json()
     return data["sha"]
+
+
+def __getattr__(name: str) -> Any:
+    """Support lazy lookup of legacy module-level GITHUB_API_BASE constant."""
+    if name == "GITHUB_API_BASE":
+        return get_github_api_base()
+    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
 
 
 if __name__ == "__main__":

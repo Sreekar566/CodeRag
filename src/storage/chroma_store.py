@@ -12,9 +12,27 @@ import chromadb
 from src.config import get_settings
 from src.storage.base import VectorStore, sanitize_collection_name
 
-DEFAULT_CHROMA_PATH = get_settings().chroma_persist_directory
-DEFAULT_COLLECTION_NAME = get_settings().default_collection_name
-BATCH_SIZE = get_settings().storage_batch_size
+
+class _UnsetType:
+    """Sentinel type distinguishing omitted arguments from explicit None."""
+
+
+_UNSET = _UnsetType()
+
+
+def get_default_chroma_path() -> str:
+    """Resolve configured Chroma persistence directory from active Settings."""
+    return get_settings().chroma_persist_directory
+
+
+def get_default_collection_name() -> str:
+    """Resolve configured default collection name from active Settings."""
+    return get_settings().default_collection_name
+
+
+def get_storage_batch_size() -> int:
+    """Resolve configured vector storage upsert batch size from active Settings."""
+    return get_settings().storage_batch_size
 
 
 class ChromaVectorStore(VectorStore):
@@ -24,20 +42,35 @@ class ChromaVectorStore(VectorStore):
 
     def __init__(
         self,
-        persist_directory: str | None = DEFAULT_CHROMA_PATH,
-        default_collection: str = DEFAULT_COLLECTION_NAME,
+        persist_directory: str | None | _UnsetType = _UNSET,
+        default_collection: str | None = None,
         embed_fn: Callable[[str], list[float]] | None = None,
         client: Any = None,
+        batch_size: int | None = None,
     ):
-        self.persist_directory = persist_directory
-        self.default_collection = default_collection
+        resolved_persist_dir = (
+            get_default_chroma_path()
+            if isinstance(persist_directory, _UnsetType)
+            else persist_directory
+        )
+        resolved_collection = (
+            default_collection
+            if default_collection is not None
+            else get_default_collection_name()
+        )
+        if batch_size is not None and batch_size < 1:
+            raise ValueError(f"batch_size must be >= 1, got {batch_size}")
+
+        self.persist_directory = resolved_persist_dir
+        self.default_collection = resolved_collection
         self._embed_fn = embed_fn
+        self._batch_size = batch_size
 
         if client is not None:
             self._client = client
-        elif persist_directory:
-            os.makedirs(persist_directory, exist_ok=True)
-            self._client = chromadb.PersistentClient(path=persist_directory)
+        elif resolved_persist_dir:
+            os.makedirs(resolved_persist_dir, exist_ok=True)
+            self._client = chromadb.PersistentClient(path=resolved_persist_dir)
         else:
             self._client = chromadb.Client()
 
@@ -111,12 +144,15 @@ class ChromaVectorStore(VectorStore):
             metadatas.append(meta)
 
         # Batch upsert to stay safely within limits
+        effective_batch_size = (
+            self._batch_size if self._batch_size is not None else get_storage_batch_size()
+        )
         total_added = 0
-        for idx in range(0, len(ids), BATCH_SIZE):
-            batch_ids = ids[idx : idx + BATCH_SIZE]
-            batch_docs = documents[idx : idx + BATCH_SIZE]
-            batch_embs = embeddings[idx : idx + BATCH_SIZE]
-            batch_metas = metadatas[idx : idx + BATCH_SIZE]
+        for idx in range(0, len(ids), effective_batch_size):
+            batch_ids = ids[idx : idx + effective_batch_size]
+            batch_docs = documents[idx : idx + effective_batch_size]
+            batch_embs = embeddings[idx : idx + effective_batch_size]
+            batch_metas = metadatas[idx : idx + effective_batch_size]
 
             col.upsert(
                 ids=batch_ids,
@@ -281,8 +317,8 @@ class ChromaVectorStore(VectorStore):
 
 
 def get_vector_store(
-    persist_directory: str | None = DEFAULT_CHROMA_PATH,
-    default_collection: str = DEFAULT_COLLECTION_NAME,
+    persist_directory: str | None | _UnsetType = _UNSET,
+    default_collection: str | None = None,
     **kwargs: Any,
 ) -> VectorStore:
     """
@@ -293,3 +329,14 @@ def get_vector_store(
         default_collection=default_collection,
         **kwargs,
     )
+
+
+def __getattr__(name: str) -> Any:
+    """Support lazy lookup of legacy module-level configuration constants."""
+    if name == "DEFAULT_CHROMA_PATH":
+        return get_default_chroma_path()
+    if name == "DEFAULT_COLLECTION_NAME":
+        return get_default_collection_name()
+    if name == "BATCH_SIZE":
+        return get_storage_batch_size()
+    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")

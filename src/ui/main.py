@@ -11,14 +11,37 @@ from pathlib import Path
 import subprocess
 import sys
 
+from src.config import get_settings
+
+
+def _get_default_api_url() -> str:
+    """Resolve default backend API URL from active Settings."""
+    try:
+        return get_settings().api_base_url
+    except Exception:
+        return "http://localhost:8000"
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    default_api_url = _get_default_api_url()
     parser = argparse.ArgumentParser(description="AI Codebase Intelligence Platform - Frontend UI")
     parser.add_argument("--host", default="0.0.0.0", help="Host interface to bind to (default: 0.0.0.0)")
     parser.add_argument("--port", type=int, default=8501, help="Port to listen on (default: 8501)")
-    parser.add_argument("--api-url", default="http://localhost:8000", help="Backend API server base URL")
+    parser.add_argument(
+        "--api-url",
+        default=default_api_url,
+        help=f"Backend API server base URL (default: {default_api_url})",
+    )
     parser.add_argument("--headless", action="store_true", default=True, help="Run Streamlit in headless mode")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+
+    if not (1 <= args.port <= 65535):
+        parser.error(f"--port must be between 1 and 65535, got {args.port}")
+    cleaned_url = args.api_url.strip()
+    if not (cleaned_url.startswith("http://") or cleaned_url.startswith("https://")):
+        parser.error(f"--api-url must start with 'http://' or 'https://', got '{args.api_url}'")
+    args.api_url = cleaned_url
+    return args
 
 
 def get_app_path() -> Path:

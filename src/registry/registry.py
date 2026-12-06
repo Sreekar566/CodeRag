@@ -16,7 +16,17 @@ from src.registry.models import RepositoryMetadata
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_REGISTRY_PATH = get_settings().registry_path
+
+class _UnsetType:
+    """Sentinel type distinguishing omitted arguments from explicit None."""
+
+
+_UNSET = _UnsetType()
+
+
+def get_default_registry_path() -> str:
+    """Resolve configured repository registry file path from active Settings."""
+    return get_settings().registry_path
 
 
 def _normalize_repo_id(owner_or_id: str, repo: str | None = None) -> str:
@@ -33,8 +43,13 @@ class RepoRegistry:
     Ensures thread safety with reentrant locks and crash resilience with atomic writes.
     """
 
-    def __init__(self, storage_path: str | None = DEFAULT_REGISTRY_PATH):
-        self.storage_path = storage_path
+    def __init__(self, storage_path: str | None | _UnsetType = _UNSET):
+        resolved_path: str | None = (
+            get_default_registry_path()
+            if isinstance(storage_path, _UnsetType)
+            else storage_path
+        )
+        self.storage_path: str | None = resolved_path
         self._lock = threading.RLock()
         self._repo_locks: dict[str, threading.Lock] = {}
         self._repo_locks_guard = threading.Lock()
@@ -206,12 +221,21 @@ _default_registry_lock = threading.Lock()
 def get_repo_registry(storage_path: str | None = None) -> RepoRegistry:
     """
     Get or create the global repository registry instance.
+    Dynamically tracks configured registry_path when storage_path is omitted.
     """
     global _default_registry
     if storage_path is not None:
         return RepoRegistry(storage_path=storage_path)
 
+    target_path = get_default_registry_path()
     with _default_registry_lock:
-        if _default_registry is None:
-            _default_registry = RepoRegistry(storage_path=DEFAULT_REGISTRY_PATH)
+        if _default_registry is None or _default_registry.storage_path != target_path:
+            _default_registry = RepoRegistry(storage_path=target_path)
         return _default_registry
+
+
+def __getattr__(name: str) -> Any:
+    """Support lazy lookup of legacy module-level configuration constants."""
+    if name == "DEFAULT_REGISTRY_PATH":
+        return get_default_registry_path()
+    raise AttributeError(f"module '{__name__}' has no attribute '{name}'")
