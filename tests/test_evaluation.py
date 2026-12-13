@@ -515,10 +515,12 @@ def test_evaluator_retrieval_only():
 
 
 def test_cli_parsing():
-    args = parse_args(["--repo", "foo/bar", "--top-k", "5", "--retrieval-only"])
+    args = parse_args(["--repo", "foo/bar", "--top-k", "5", "--retrieval-only", "--log-level", "debug", "--log-format", "JSON"])
     assert args.repo == "foo/bar"
     assert args.top_k == 5
     assert args.retrieval_only is True
+    assert args.log_level == "DEBUG"
+    assert args.log_format == "json"
 
 
 def test_cli_execution_with_fake_llm(tmp_path: Path):

@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import sys
-from typing import Any
+from typing import Any, TextIO
 
 from src.config import get_settings
 
@@ -143,6 +143,7 @@ def setup_logging(
     level: str | int | None = None,
     log_format: str | None = None,
     force: bool = False,
+    stream: TextIO | None = None,
 ) -> None:
     """
     Configure application root and package loggers with standard formatting,
@@ -152,15 +153,17 @@ def setup_logging(
         level: Explicit log level (e.g. 'DEBUG', 'INFO') or int. Defaults to LOG_LEVEL env var or 'INFO'.
         log_format: Format style: 'text' or 'json'. Defaults to LOG_FORMAT env var or 'text'.
         force: If True, reconfigure handlers even if already configured.
+        stream: Target output stream for managed handler. Defaults to sys.stdout.
     """
     global _LOGGING_CONFIGURED
     if _LOGGING_CONFIGURED and not force:
         return
 
-    settings = get_settings()
+    settings = get_settings() if (level is None or log_format is None) else None
 
     # Determine log level
     if level is None:
+        assert settings is not None
         resolved_level = getattr(logging, settings.log_level, logging.INFO)
     elif isinstance(level, str):
         resolved_level = getattr(logging, level.upper().strip(), logging.INFO)
@@ -169,6 +172,7 @@ def setup_logging(
 
     # Determine format style
     if log_format is None:
+        assert settings is not None
         format_style = settings.log_format
     else:
         format_style = log_format.lower().strip()
@@ -181,7 +185,8 @@ def setup_logging(
         if getattr(handler, "_coderag_managed", False):
             root_logger.removeHandler(handler)
 
-    stream_handler = logging.StreamHandler(sys.stdout)
+    target_stream = stream if stream is not None else sys.stdout
+    stream_handler = logging.StreamHandler(target_stream)
     stream_handler.setLevel(resolved_level)
     stream_handler.addFilter(RequestIdFilter())
     setattr(stream_handler, "_coderag_managed", True)

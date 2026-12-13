@@ -127,6 +127,8 @@ def test_docker_compose_valid_yaml_and_service_topology() -> None:
 
     ui_env = ui.get("environment", [])
     assert any("API_BASE_URL=http://api:8000" in str(e) for e in ui_env)
+    assert any("LOG_LEVEL=" in str(e) for e in ui_env)
+    assert any("LOG_FORMAT=" in str(e) for e in ui_env)
 
     # Verify volume definition
     assert "volumes" in compose_data

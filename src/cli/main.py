@@ -30,7 +30,8 @@ import platform
 import sys
 from typing import Any
 
-from src.config import get_settings
+from src.config import VALID_LOG_FORMATS, VALID_LOG_LEVELS, get_settings
+from src.observability.logging import setup_logging
 
 logger = logging.getLogger(__name__)
 
@@ -1206,6 +1207,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Optional API base URL (e.g. http://localhost:8000) to execute commands against a running server",
     )
+    parser.add_argument(
+        "--log-level",
+        default=None,
+        type=str.upper,
+        choices=sorted(VALID_LOG_LEVELS),
+        help="Override logging verbosity (defaults to LOG_LEVEL env var)",
+    )
+    parser.add_argument(
+        "--log-format",
+        default=None,
+        type=str.lower,
+        choices=sorted(VALID_LOG_FORMATS),
+        help="Override logging output format (defaults to LOG_FORMAT env var)",
+    )
     subparsers = parser.add_subparsers(
         dest="subcommand",
         title="Commands",
@@ -1392,6 +1407,13 @@ def main(argv: list[str] | None = None) -> int:
     if not args.subcommand:
         parser.print_help()
         return 0
+
+    setup_logging(
+        level=args.log_level,
+        log_format=args.log_format,
+        stream=sys.stderr,
+        force=True,
+    )
 
     handlers = {
         "status": handle_status,

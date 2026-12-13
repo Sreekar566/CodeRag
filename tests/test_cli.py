@@ -1225,3 +1225,17 @@ def test_cli_doctor_remote_readiness_api_client_error(
     assert "Disk full" in captured.out
     assert "Subsystem: storage" in captured.out
 
+
+def test_cli_logging_flags_keep_json_stdout_clean(capsys: pytest.CaptureFixture) -> None:
+    """Verify --log-level and --log-format route logs to stderr and keep JSON stdout parseable."""
+    import logging
+    from src.observability.logging import setup_logging
+
+    code = main(["--log-level", "DEBUG", "--log-format", "json", "status", "--json"])
+    assert code == 0
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    assert data["status"] == "ok"
+    assert logging.getLogger().level == logging.DEBUG
+    setup_logging(level="INFO", log_format="text", force=True)
+

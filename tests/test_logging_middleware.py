@@ -368,3 +368,45 @@ def test_api_main_configures_uvicorn_without_duplicate_access_logs():
     assert kwargs["log_config"] is None
     assert kwargs["access_log"] is False
     setup_logging(level="INFO", log_format="text", force=True)
+
+
+def test_setup_logging_custom_stream_routes_to_stderr():
+    """Verify setup_logging supports routing log records to a custom stream (e.g. sys.stderr)."""
+    buf = io.StringIO()
+    setup_logging(level="INFO", log_format="json", force=True, stream=buf)
+    try:
+        test_logger = logging.getLogger("test.stream_check")
+        test_logger.info("cli diagnostic message")
+        output = buf.getvalue().strip()
+        assert output
+        payload = json.loads(output)
+        assert payload["message"] == "cli diagnostic message"
+        assert payload["logger"] == "test.stream_check"
+    finally:
+        setup_logging(level="INFO", log_format="text", force=True)
+
+
+def test_background_indexing_preserves_request_id(caplog):
+    """Verify _execute_background_indexing binds and resets request_id context."""
+    from src.api.models import IndexRequest
+    from src.api.routes.index import _execute_background_indexing
+
+    mock_indexer = MagicMock()
+    req = IndexRequest(owner="testorg", repo="bgrepo", branch="main", background=True)
+
+    captured_ids: list[str] = []
+
+    def side_effect(**kwargs):
+        captured_ids.append(get_current_request_id())
+        logging.getLogger("src.api.routes.index").info("Indexing inside background worker")
+
+    mock_indexer.index_repository.side_effect = side_effect
+
+    assert get_current_request_id() == ""
+    with caplog.at_level(logging.INFO, logger="src.api.routes.index"):
+        _execute_background_indexing(mock_indexer, req, request_id="bg-trace-777")
+
+    assert captured_ids == ["bg-trace-777"]
+    assert get_current_request_id() == ""
+    assert any("Starting background indexing" in r.message for r in caplog.records)
+    assert any("Background indexing completed" in r.message for r in caplog.records)

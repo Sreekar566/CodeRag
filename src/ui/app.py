@@ -9,6 +9,7 @@ from typing import Any
 import streamlit as st
 
 from src.config import get_settings
+from src.observability.logging import setup_logging
 
 from src.ui.client import ApiClient, ApiClientError, ApiConnectionError
 from src.ui.components import (
@@ -37,6 +38,8 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+setup_logging()
 
 # Custom styling for badges, metrics, and cards
 st.markdown(

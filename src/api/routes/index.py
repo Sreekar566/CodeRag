@@ -8,6 +8,11 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Response
 
 from src.api.dependencies import get_indexer, get_registry
 from src.api.models import IndexRequest, IndexResponse
+from src.observability.logging import (
+    get_current_request_id,
+    reset_current_request_id,
+    set_current_request_id,
+)
 from src.registry.incremental import IncrementalIndexer
 from src.registry.registry import RepoRegistry
 from src.storage.base import sanitize_collection_name
@@ -20,21 +25,27 @@ router = APIRouter(tags=["Indexing"])
 def _execute_background_indexing(
     indexer: IncrementalIndexer,
     req: IndexRequest,
+    request_id: str = "",
 ) -> None:
     """Worker function executed by FastAPI BackgroundTasks."""
-    logger.info(f"Starting background indexing for {req.owner}/{req.repo}@{req.branch}")
+    token = set_current_request_id(request_id) if request_id else None
     try:
-        indexer.index_repository(
-            owner=req.owner,
-            repo=req.repo,
-            token=req.token,
-            branch=req.branch,
-            collection_name=req.collection_name,
-            force=req.force,
-        )
-        logger.info(f"Background indexing completed for {req.owner}/{req.repo}")
-    except Exception as e:
-        logger.error(f"Background indexing failed for {req.owner}/{req.repo}: {e}", exc_info=True)
+        logger.info(f"Starting background indexing for {req.owner}/{req.repo}@{req.branch}")
+        try:
+            indexer.index_repository(
+                owner=req.owner,
+                repo=req.repo,
+                token=req.token,
+                branch=req.branch,
+                collection_name=req.collection_name,
+                force=req.force,
+            )
+            logger.info(f"Background indexing completed for {req.owner}/{req.repo}")
+        except Exception as e:
+            logger.error(f"Background indexing failed for {req.owner}/{req.repo}: {e}", exc_info=True)
+    finally:
+        if token is not None:
+            reset_current_request_id(token)
 
 
 @router.post(
@@ -78,7 +89,8 @@ def index_repository(
     if request.background:
         # Mark repo as indexing in registry
         registry.update_status(owner, repo, status="indexing")
-        background_tasks.add_task(_execute_background_indexing, indexer, request)
+        request_id = get_current_request_id()
+        background_tasks.add_task(_execute_background_indexing, indexer, request, request_id)
         response.status_code = status.HTTP_202_ACCEPTED
         return IndexResponse(
             owner=owner,

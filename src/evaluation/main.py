@@ -16,13 +16,14 @@ import os
 import sys
 from pathlib import Path
 
+from src.config import VALID_LOG_FORMATS, VALID_LOG_LEVELS
 from src.evaluation.benchmark import get_default_benchmark, load_benchmark_from_json
 from src.evaluation.evaluator import CodebaseEvaluator
 from src.llm.base import get_llm_provider
+from src.observability.logging import setup_logging
 from src.storage.base import sanitize_collection_name
 from src.storage.chroma_store import get_vector_store
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 
@@ -79,11 +80,31 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="File path to write Markdown evaluation report",
     )
+    parser.add_argument(
+        "--log-level",
+        default=None,
+        type=str.upper,
+        choices=sorted(VALID_LOG_LEVELS),
+        help="Override logging verbosity (defaults to LOG_LEVEL env var)",
+    )
+    parser.add_argument(
+        "--log-format",
+        default=None,
+        type=str.lower,
+        choices=sorted(VALID_LOG_FORMATS),
+        help="Override logging output format (defaults to LOG_FORMAT env var)",
+    )
     return parser.parse_args(args)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    setup_logging(
+        level=args.log_level,
+        log_format=args.log_format,
+        stream=sys.stderr,
+        force=True,
+    )
 
     if args.llm:
         os.environ["LLM_PROVIDER"] = args.llm
