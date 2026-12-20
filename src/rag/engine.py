@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from src.config import get_settings
-from src.storage.base import VectorStore, sanitize_collection_name
+from src.storage.base import VectorStore, sanitize_collection_name, validate_top_k
 from src.storage.chroma_store import get_vector_store
 from src.llm.base import LLMProvider, get_llm_provider
 from src.rag.citations import Citation, extract_citations_from_text, citations_from_chunks
@@ -429,6 +429,7 @@ class RAGEngine:
         Supports single repo/collection or cross-repo queries across multiple repositories.
         Applies token budgeting and re-ranking to assemble optimal context.
         """
+        validate_top_k(top_k)
         trimmed_question = question.strip() if question else ""
         model_name = getattr(self.llm_provider, "model", getattr(self.llm_provider, "model_name", "unknown"))
 

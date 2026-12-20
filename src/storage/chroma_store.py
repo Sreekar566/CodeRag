@@ -10,7 +10,7 @@ from typing import Any, Callable
 import chromadb
 
 from src.config import get_settings
-from src.storage.base import VectorStore, sanitize_collection_name
+from src.storage.base import VectorStore, sanitize_collection_name, validate_top_k
 
 
 class _UnsetType:
@@ -58,7 +58,9 @@ class ChromaVectorStore(VectorStore):
             if default_collection is not None
             else get_default_collection_name()
         )
-        if batch_size is not None and batch_size < 1:
+        if batch_size is not None and (
+            isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1
+        ):
             raise ValueError(f"batch_size must be >= 1, got {batch_size}")
 
         self.persist_directory = resolved_persist_dir
@@ -82,7 +84,7 @@ class ChromaVectorStore(VectorStore):
             embedding_function=None,
         )
 
-    def add_chunks(self, chunks: list[dict], collection_name: str | None = None) -> int:
+    def add_chunks(self, chunks: list[dict[str, Any]], collection_name: str | None = None) -> int:
         """
         Store or update code chunks with their vector embeddings and metadata.
         Chunks lacking embeddings will be embedded automatically.
@@ -97,7 +99,7 @@ class ChromaVectorStore(VectorStore):
         if missing_embeddings:
             if self._embed_fn is not None:
                 for c in missing_embeddings:
-                    c["embedding"] = self._embed_fn(c["text"])
+                    c["embedding"] = self._embed_fn(c.get("text", ""))
             else:
                 from src.embedding.embedder import embed_chunks
                 embed_chunks(missing_embeddings)
@@ -170,11 +172,12 @@ class ChromaVectorStore(VectorStore):
         top_k: int = 5,
         collection_name: str | None = None,
         where: dict[str, Any] | None = None,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """
         Search for chunks semantically matching the query text.
         """
-        if not query_text:
+        validate_top_k(top_k)
+        if not query_text or not query_text.strip():
             return []
 
         if self._embed_fn is not None:
@@ -196,10 +199,14 @@ class ChromaVectorStore(VectorStore):
         top_k: int = 5,
         collection_name: str | None = None,
         where: dict[str, Any] | None = None,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """
         Search for chunks closest to the given embedding vector.
         """
+        validate_top_k(top_k)
+        if not query_embedding:
+            return []
+
         col = self.get_or_create_collection(collection_name)
         total_items = col.count()
         if total_items == 0:
@@ -216,7 +223,7 @@ class ChromaVectorStore(VectorStore):
         raw = col.query(**kwargs)
         return self._format_results(raw)
 
-    def get(self, ids: list[str], collection_name: str | None = None) -> list[dict]:
+    def get(self, ids: list[str], collection_name: str | None = None) -> list[dict[str, Any]]:
         """
         Retrieve stored chunks by ID.
         """
@@ -225,7 +232,7 @@ class ChromaVectorStore(VectorStore):
 
         col = self.get_or_create_collection(collection_name)
         raw = col.get(ids=ids)
-        results: list[dict] = []
+        results: list[dict[str, Any]] = []
         if not raw or not raw.get("ids"):
             return results
 
@@ -287,8 +294,8 @@ class ChromaVectorStore(VectorStore):
         cols = self._client.list_collections()
         return [c.name if hasattr(c, "name") else str(c) for c in cols]
 
-    def _format_results(self, raw: dict) -> list[dict]:
-        results: list[dict] = []
+    def _format_results(self, raw: dict[str, Any]) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
         if not raw or not raw.get("ids") or not raw["ids"][0]:
             return results
 

@@ -1,7 +1,7 @@
 from unittest.mock import MagicMock
 import pytest
 
-from src.storage.base import sanitize_collection_name
+from src.storage.base import sanitize_collection_name, validate_top_k
 from src.storage.chroma_store import ChromaVectorStore, get_vector_store
 from src.storage.memory_store import InMemoryVectorStore
 
@@ -193,3 +193,108 @@ def test_factory_get_vector_store():
     store = get_vector_store(persist_directory=None, default_collection="factory_test")
     assert isinstance(store, ChromaVectorStore)
     assert store.default_collection == "factory_test"
+
+
+@pytest.mark.parametrize("bad_top_k", [0, -1, -100, True, False, 1.5, "5"])
+def test_validate_top_k_rejects_invalid_values(bad_top_k):
+    with pytest.raises(ValueError, match="top_k must be a positive integer"):
+        validate_top_k(bad_top_k)
+
+
+@pytest.mark.parametrize("bad_batch_size", [0, -5, True, False, 2.5, "10"])
+def test_chroma_store_rejects_invalid_batch_size(bad_batch_size):
+    with pytest.raises(ValueError, match="batch_size must be >= 1"):
+        ChromaVectorStore(persist_directory=None, batch_size=bad_batch_size)
+
+
+def test_chroma_store_query_input_validation():
+    mock_embed = MagicMock(return_value=[1.0, 0.0])
+    store = ChromaVectorStore(
+        persist_directory=None,
+        default_collection="test_validation",
+        embed_fn=mock_embed,
+    )
+    store.add_chunks(
+        [
+            {
+                "id": "c1",
+                "path": "a.py",
+                "start_line": 1,
+                "end_line": 2,
+                "text": "def a(): pass",
+                "embedding": [1.0, 0.0],
+            }
+        ],
+        collection_name="test_validation",
+    )
+
+    # Whitespace-only query returns empty without calling embedder
+    assert store.query("   \t\n  ", collection_name="test_validation") == []
+    mock_embed.assert_not_called()
+
+    # Empty embedding vector returns empty safely
+    assert store.query_by_embedding([], top_k=3, collection_name="test_validation") == []
+
+    # Invalid top_k raises ValueError before calling embedder or ChromaDB
+    for bad_k in (0, -1, True):
+        with pytest.raises(ValueError, match="top_k must be a positive integer"):
+            store.query("valid", top_k=bad_k, collection_name="test_validation")
+        with pytest.raises(ValueError, match="top_k must be a positive integer"):
+            store.query_by_embedding([1.0, 0.0], top_k=bad_k, collection_name="test_validation")
+    mock_embed.assert_not_called()
+
+
+def test_in_memory_store_query_input_validation():
+    mock_embed = MagicMock(return_value=[1.0, 0.0])
+    store = InMemoryVectorStore(default_collection="test_mem_validation", embed_fn=mock_embed)
+    store.add_chunks(
+        [
+            {"id": "c1", "path": "a.py", "text": "alpha", "embedding": [1.0, 0.0]},
+            {"id": "c2", "path": "b.py", "text": "beta", "embedding": [0.0, 1.0]},
+        ],
+        collection_name="test_mem_validation",
+    )
+
+    # Whitespace-only query returns empty without calling embedder
+    assert store.query("   ", collection_name="test_mem_validation") == []
+    mock_embed.assert_not_called()
+
+    # Empty embedding vector returns empty safely
+    assert store.query_by_embedding([], top_k=2, collection_name="test_mem_validation") == []
+
+    # Negative/zero/bool top_k raises ValueError (prevents candidates[:-1] slice bug)
+    for bad_k in (0, -1, False):
+        with pytest.raises(ValueError, match="top_k must be a positive integer"):
+            store.query("alpha", top_k=bad_k, collection_name="test_mem_validation")
+        with pytest.raises(ValueError, match="top_k must be a positive integer"):
+            store.query_by_embedding([1.0, 0.0], top_k=bad_k, collection_name="test_mem_validation")
+    mock_embed.assert_not_called()
+
+
+def test_rag_engine_rejects_invalid_top_k():
+    from src.llm.fake import FakeLLMProvider
+    from src.rag.engine import RAGEngine
+
+    mock_store = MagicMock()
+    engine = RAGEngine(vector_store=mock_store, llm_provider=FakeLLMProvider())
+    for bad_k in (0, -3, True):
+        with pytest.raises(ValueError, match="top_k must be a positive integer"):
+            engine.answer_question("Where is login?", top_k=bad_k)
+    mock_store.query.assert_not_called()
+
+
+def test_store_add_chunks_missing_text_with_embed_fn():
+    mock_embed = MagicMock(return_value=[1.0, 0.0])
+
+    mem = InMemoryVectorStore(default_collection="test_missing_text", embed_fn=mock_embed)
+    assert mem.add_chunks([{"id": "m1", "path": "a.py"}], collection_name="test_missing_text") == 1
+    mock_embed.assert_called_once_with("")
+
+    mock_embed.reset_mock()
+    chroma = ChromaVectorStore(
+        persist_directory=None,
+        default_collection="test_missing_text",
+        embed_fn=mock_embed,
+    )
+    assert chroma.add_chunks([{"id": "c1", "path": "a.py"}], collection_name="test_missing_text") == 1
+    mock_embed.assert_called_once_with("")

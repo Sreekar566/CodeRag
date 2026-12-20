@@ -37,13 +37,20 @@ def sanitize_collection_name(name: str | None) -> str:
     return sanitized
 
 
+def validate_top_k(top_k: int) -> int:
+    """Validate that top_k is a positive integer (rejecting booleans and non-positive values)."""
+    if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k < 1:
+        raise ValueError(f"top_k must be a positive integer (>= 1), got {top_k!r}")
+    return top_k
+
+
 class VectorStore(ABC):
     """
     Abstract interface for vector database operations.
     """
 
     @abstractmethod
-    def add_chunks(self, chunks: list[dict], collection_name: str | None = None) -> int:
+    def add_chunks(self, chunks: list[dict[str, Any]], collection_name: str | None = None) -> int:
         """
         Store or update code chunks with their vector embeddings and metadata.
         Returns the number of chunks stored.
@@ -57,7 +64,7 @@ class VectorStore(ABC):
         top_k: int = 5,
         collection_name: str | None = None,
         where: dict[str, Any] | None = None,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """
         Search for the top_k most semantically similar code chunks for a natural-language query.
         Returns a list of result dicts containing id, text, path, start_line, end_line,
@@ -72,14 +79,14 @@ class VectorStore(ABC):
         top_k: int = 5,
         collection_name: str | None = None,
         where: dict[str, Any] | None = None,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
         """
         Search for the top_k most similar code chunks using a raw embedding vector.
         """
         pass
 
     @abstractmethod
-    def get(self, ids: list[str], collection_name: str | None = None) -> list[dict]:
+    def get(self, ids: list[str], collection_name: str | None = None) -> list[dict[str, Any]]:
         """
         Retrieve chunks by their IDs.
         """

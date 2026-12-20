@@ -7,7 +7,7 @@ from __future__ import annotations
 from typing import Any, Callable
 import numpy as np
 
-from src.storage.base import VectorStore, sanitize_collection_name
+from src.storage.base import VectorStore, sanitize_collection_name, validate_top_k
 
 
 class InMemoryVectorStore(VectorStore):
@@ -31,7 +31,7 @@ class InMemoryVectorStore(VectorStore):
             self._collections[name] = {}
         return self._collections[name]
 
-    def add_chunks(self, chunks: list[dict], collection_name: str | None = None) -> int:
+    def add_chunks(self, chunks: list[dict[str, Any]], collection_name: str | None = None) -> int:
         if not chunks:
             return 0
 
@@ -42,7 +42,7 @@ class InMemoryVectorStore(VectorStore):
         if missing:
             if self._embed_fn is not None:
                 for c in missing:
-                    c["embedding"] = self._embed_fn(c["text"])
+                    c["embedding"] = self._embed_fn(c.get("text", ""))
             else:
                 from src.embedding.embedder import embed_chunks
                 embed_chunks(missing)
@@ -82,7 +82,11 @@ class InMemoryVectorStore(VectorStore):
         top_k: int = 5,
         collection_name: str | None = None,
         where: dict[str, Any] | None = None,
-    ) -> list[dict]:
+    ) -> list[dict[str, Any]]:
+        validate_top_k(top_k)
+        if not query_embedding:
+            return []
+
         col = self._get_collection(collection_name)
         if not col:
             return []
@@ -135,8 +139,9 @@ class InMemoryVectorStore(VectorStore):
         top_k: int = 5,
         collection_name: str | None = None,
         where: dict[str, Any] | None = None,
-    ) -> list[dict]:
-        if not query_text:
+    ) -> list[dict[str, Any]]:
+        validate_top_k(top_k)
+        if not query_text or not query_text.strip():
             return []
         if self._embed_fn is not None:
             query_embedding = self._embed_fn(query_text)
@@ -150,9 +155,9 @@ class InMemoryVectorStore(VectorStore):
             where=where,
         )
 
-    def get(self, ids: list[str], collection_name: str | None = None) -> list[dict]:
+    def get(self, ids: list[str], collection_name: str | None = None) -> list[dict[str, Any]]:
         col = self._get_collection(collection_name)
-        results = []
+        results: list[dict[str, Any]] = []
         for item_id in ids:
             if item_id in col:
                 item = col[item_id]

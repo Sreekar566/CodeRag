@@ -22,7 +22,7 @@ def index_files(
     vector_store: VectorStore | None = None,
     collection_name: str | None = None,
     embedder_model: Any = None,
-    chunk_fn: Callable[[str, str], list[dict]] = chunk_text,
+    chunk_fn: Callable[[str, str], list[dict[str, Any]]] = chunk_text,
 ) -> dict[str, Any]:
     """
     Ingest, chunk, embed, and store a list of file contents.
@@ -31,7 +31,7 @@ def index_files(
     if vector_store is None:
         vector_store = get_vector_store()
 
-    all_chunks: list[dict] = []
+    all_chunks: list[dict[str, Any]] = []
     for f in files:
         path = f.get("path") or ""
         content = f.get("content") or ""
