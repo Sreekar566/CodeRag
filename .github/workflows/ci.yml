@@ -63,7 +63,8 @@ jobs:
 
       - name: Validate Docker Compose Configuration
         run: |
-          docker compose config
+          docker compose config --quiet
+          docker compose --env-file .env.example config --quiet
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -72,5 +73,53 @@ jobs:
         uses: docker/build-push-action@v5
         with:
           context: .
+          load: true
           push: false
           tags: ai-codebase-intel:latest
+
+      - name: Smoke Test Built Container Image
+        run: |
+          set -euo pipefail
+          CONTAINER_NAME="coderag-ci-smoke"
+          cleanup() {
+            local status=$?
+            if [ "${status}" -ne 0 ]; then
+              docker logs "${CONTAINER_NAME}" || true
+            fi
+            docker rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+
+          # Verify non-root execution and writable data directory
+          docker run --rm --entrypoint bash ai-codebase-intel:latest -c '
+            test "$(id -u)" -eq 1000
+            test -w /app/data
+          '
+
+          # Verify entrypoint CLI and doctor commands
+          docker run --rm -e LLM_PROVIDER=fake ai-codebase-intel:latest cli --help >/dev/null
+          docker run --rm -e LLM_PROVIDER=fake ai-codebase-intel:latest cli doctor --llm fake
+
+          # Verify invalid WORKERS fails fast
+          if docker run --rm -e WORKERS=0 ai-codebase-intel:latest api >/dev/null 2>&1; then
+            echo "Expected container to reject WORKERS=0" >&2
+            exit 1
+          fi
+
+          # Start API container and verify probes and metrics endpoint
+          docker run -d --name "${CONTAINER_NAME}" \
+            -p 8000:8000 \
+            -e LLM_PROVIDER=fake \
+            -e LOG_FORMAT=json \
+            ai-codebase-intel:latest api
+
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:8000/health/live >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+
+          curl -sf http://localhost:8000/health/live | grep -Eq '"status":\s*"alive"'
+          curl -sf http://localhost:8000/health/ready | grep -Eq '"status":\s*"ready"'
+          curl -sf http://localhost:8000/metrics/prometheus | grep -q 'coderag_queries_total'

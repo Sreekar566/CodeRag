@@ -1,3 +1,9 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   api:
     build:
@@ -8,13 +14,23 @@ services:
       - "8000:8000"
     environment:
       - PORT=8000
+      - WORKERS=${WORKERS:-1}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - LOG_FORMAT=${LOG_FORMAT:-text}
       - LLM_PROVIDER=${LLM_PROVIDER:-gemini}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.8-flash}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-flax-sentence-embeddings/st-codesearch-distilroberta-base}
       - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - GITHUB_API_BASE=${GITHUB_API_BASE:-https://api.github.com}
       - CHROMA_PERSIST_DIRECTORY=/app/data/chroma
       - REGISTRY_PATH=/app/data/registry.json
+      - DEFAULT_COLLECTION_NAME=${DEFAULT_COLLECTION_NAME:-codebase}
+      - STORAGE_BATCH_SIZE=${STORAGE_BATCH_SIZE:-500}
+      - CHUNK_SIZE=${CHUNK_SIZE:-400}
+      - CHUNK_OVERLAP=${CHUNK_OVERLAP:-50}
+      - BOUNDARY_SEARCH_WINDOW=${BOUNDARY_SEARCH_WINDOW:-5}
+      - MAX_CONTEXT_TOKENS=${MAX_CONTEXT_TOKENS:-2048}
     volumes:
       - codebase_data:/app/data
     healthcheck:
@@ -23,6 +39,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    logging: *default-logging
     restart: unless-stopped
 
   ui:
@@ -47,6 +64,7 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+    logging: *default-logging
     restart: unless-stopped
 
 volumes:

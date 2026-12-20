@@ -78,6 +78,7 @@ def test_docker_entrypoint_executable_and_handlers() -> None:
     content = entrypoint_path.read_text()
     assert "api)" in content, "Entrypoint must support 'api' command"
     assert "--no-access-log" in content, "Entrypoint 'api' command should disable duplicate uvicorn access logs"
+    assert "--workers" in content, "Entrypoint 'api' command should forward WORKERS to uvicorn"
     assert "ui)" in content, "Entrypoint must support 'ui' command"
     assert "eval)" in content, "Entrypoint must support 'eval' command"
     assert "cli)" in content, "Entrypoint must support 'cli' command"
@@ -92,6 +93,18 @@ def test_docker_entrypoint_executable_and_handlers() -> None:
         check=True,
     )
     assert "entrypoint_ok" in result.stdout
+
+    # Test invalid WORKERS value fails fast for api command
+    for bad_workers in ("0", "-1", "abc"):
+        env = {**os.environ, "WORKERS": bad_workers}
+        bad_result = subprocess.run(
+            [str(entrypoint_path), "api"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        assert bad_result.returncode != 0, f"Expected non-zero exit for WORKERS={bad_workers}"
+        assert "WORKERS" in bad_result.stderr
 
 
 def test_docker_compose_valid_yaml_and_service_topology() -> None:
@@ -155,6 +168,73 @@ def test_docker_compose_healthcheck_configurations() -> None:
 
     assert "http://localhost:8000/health" in " ".join(services["api"]["healthcheck"]["test"])
     assert "http://localhost:8501/_stcore/health" in " ".join(services["ui"]["healthcheck"]["test"])
+
+
+def test_docker_compose_env_forwarding_and_log_rotation() -> None:
+    compose_path = REPO_ROOT / "docker-compose.yml"
+    with open(compose_path, "r", encoding="utf-8") as f:
+        compose_data = yaml.safe_load(f)
+
+    services = compose_data["services"]
+
+    # Both services should configure json-file log rotation
+    for svc_name in ("api", "ui"):
+        logging_cfg = services[svc_name].get("logging", {})
+        assert logging_cfg.get("driver") == "json-file", f"{svc_name} must use json-file log driver"
+        options = logging_cfg.get("options", {})
+        assert options.get("max-size"), f"{svc_name} logging must set max-size"
+        assert options.get("max-file"), f"{svc_name} logging must set max-file"
+
+    # API service should forward all runtime configuration keys from .env.example
+    api_env_keys = {str(entry).split("=", 1)[0] for entry in services["api"].get("environment", [])}
+    expected_api_keys = {
+        "PORT",
+        "WORKERS",
+        "LOG_LEVEL",
+        "LOG_FORMAT",
+        "LLM_PROVIDER",
+        "GEMINI_API_KEY",
+        "GEMINI_MODEL",
+        "EMBEDDING_MODEL",
+        "GITHUB_TOKEN",
+        "GITHUB_API_BASE",
+        "CHROMA_PERSIST_DIRECTORY",
+        "REGISTRY_PATH",
+        "DEFAULT_COLLECTION_NAME",
+        "STORAGE_BATCH_SIZE",
+        "CHUNK_SIZE",
+        "CHUNK_OVERLAP",
+        "BOUNDARY_SEARCH_WINDOW",
+        "MAX_CONTEXT_TOKENS",
+    }
+    missing = expected_api_keys - api_env_keys
+    assert not missing, f"docker-compose.yml api service is missing env vars: {sorted(missing)}"
+
+
+def test_ci_workflow_docker_smoke_tests() -> None:
+    ci_path = REPO_ROOT / ".github" / "workflows" / "ci.yml"
+    with open(ci_path, "r", encoding="utf-8") as f:
+        ci_data = yaml.safe_load(f)
+
+    docker_job = ci_data["jobs"]["docker-validate"]
+    steps = docker_job.get("steps", [])
+    step_runs = "\n".join(s.get("run", "") for s in steps)
+
+    # Validate compose against .env.example
+    assert "--env-file .env.example config" in step_runs
+
+    # Build step loads image for runtime smoke testing
+    build_steps = [s for s in steps if "docker/build-push-action" in s.get("uses", "")]
+    assert build_steps, "CI docker-validate job must build Docker image"
+    assert build_steps[0].get("with", {}).get("load") is True
+
+    # Smoke tests verify probes, metrics, non-root user, and WORKERS validation
+    assert "/health/live" in step_runs
+    assert "/health/ready" in step_runs
+    assert "/metrics/prometheus" in step_runs
+    assert "coderag_queries_total" in step_runs
+    assert "WORKERS=0" in step_runs
+    assert "id -u" in step_runs
 
 
 def test_ci_workflow_valid_yaml_and_test_execution() -> None:
