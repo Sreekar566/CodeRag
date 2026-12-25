@@ -82,6 +82,41 @@ def test_get_file_content_text_success():
         )
 
 
+def test_get_file_content_with_ref():
+    raw_code = "print('from develop branch')"
+    b64_content = base64.b64encode(raw_code.encode("utf-8")).decode("utf-8")
+
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {"content": b64_content}
+
+    with patch("requests.get", return_value=mock_response) as mock_get:
+        content = get_file_content("owner", "repo", "main.py", "fake_token", ref=" develop ")
+        assert content == raw_code
+        mock_get.assert_called_once_with(
+            "https://api.github.com/repos/owner/repo/contents/main.py",
+            headers={"Authorization": "token fake_token"},
+            params={"ref": "develop"},
+        )
+
+
+def test_get_file_content_ignores_blank_ref():
+    raw_code = "print('default branch')"
+    b64_content = base64.b64encode(raw_code.encode("utf-8")).decode("utf-8")
+
+    mock_response = MagicMock()
+    mock_response.status_code = 200
+    mock_response.json.return_value = {"content": b64_content}
+
+    with patch("requests.get", return_value=mock_response) as mock_get:
+        content = get_file_content("owner", "repo", "main.py", "fake_token", ref="   ")
+        assert content == raw_code
+        mock_get.assert_called_once_with(
+            "https://api.github.com/repos/owner/repo/contents/main.py",
+            headers={"Authorization": "token fake_token"},
+        )
+
+
 def test_get_file_content_binary_returns_none():
     # Non-decodable bytes (invalid UTF-8)
     invalid_utf8 = b"\x80\x81\xff\xfe"

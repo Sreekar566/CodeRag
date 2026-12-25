@@ -83,7 +83,7 @@ def test_index_repository_mocked(mock_get_content, mock_filter, mock_get_tree):
         {"path": "README.md", "type": "blob", "size": 200},
     ]
 
-    def fake_content(owner, repo, path, token):
+    def fake_content(owner, repo, path, token, ref=None):
         if path == "app/auth.py":
             return "def login():\n    pass\n"
         elif path == "README.md":
@@ -127,7 +127,7 @@ def test_index_repository_handles_file_fetch_failure(mock_get_content, mock_filt
         {"path": "corrupt.py", "type": "blob", "size": 100},
     ]
 
-    def fake_content(owner, repo, path, token):
+    def fake_content(owner, repo, path, token, ref=None):
         if path == "app/auth.py":
             return "def login(): pass"
         raise RuntimeError("API timeout fetching file")
@@ -165,7 +165,7 @@ def test_index_repository_handles_binary_files_as_skipped(mock_get_content, mock
         {"path": "binary.dat", "type": "blob", "size": 100},
     ]
 
-    def fake_content(owner, repo, path, token):
+    def fake_content(owner, repo, path, token, ref=None):
         if path == "app/auth.py":
             return "def login(): pass\n"
         elif path == "binary.dat":
@@ -246,6 +246,7 @@ def test_index_repository_auto_branch_detection_success(
     )
     mock_get_default_branch.assert_called_with("testowner", "testrepo", "tok_123")
     mock_get_tree.assert_called_with("testowner", "testrepo", "tok_123", branch="develop")
+    mock_get_content.assert_called_with("testowner", "testrepo", "app.py", "tok_123", ref="develop")
     assert stats_auto["branch"] == "develop"
 
     # Test branch=None also auto-detects
@@ -342,7 +343,7 @@ def test_index_repository_registers_in_registry(
         {"path": "app/main.py", "type": "blob", "size": 100, "sha": "sha_main"},
         {"path": "README.md", "type": "blob", "size": 50, "sha": "sha_readme"},
     ]
-    mock_get_content.side_effect = lambda owner, repo, path, token: "content of " + path
+    mock_get_content.side_effect = lambda owner, repo, path, token, ref=None: "content of " + path
 
     mock_model = MagicMock()
     mock_model.encode.return_value = np.array([[0.1, 0.2], [0.3, 0.4]])
@@ -411,7 +412,7 @@ def test_index_repository_skips_items_without_path(
         embedder_model=mock_model,
     )
 
-    mock_get_content.assert_called_once_with("testowner", "testrepo", "valid.py", None)
+    mock_get_content.assert_called_once_with("testowner", "testrepo", "valid.py", None, ref="main")
     assert stats["filtered_files"] == 3
     assert stats["chunks_stored"] == 1
     assert stats["skipped_files"] == []
@@ -451,7 +452,7 @@ def test_index_repository_excludes_failed_files_from_registry_shas(
         {"path": "fail.py", "type": "blob", "size": 50, "sha": "sha_fail"},
     ]
 
-    def fake_content(owner, repo, path, token):
+    def fake_content(owner, repo, path, token, ref=None):
         if path == "ok.py":
             return "ok = 1\n"
         raise RuntimeError("Rate limit")

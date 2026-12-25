@@ -68,7 +68,7 @@ def test_incremental_indexer_initial_run(
         {"path": "app/routes.py", "type": "blob", "sha": "sha_r1"},
         {"path": "README.md", "type": "blob", "sha": "sha_rm1"},
     ]
-    mock_get_content.side_effect = lambda o, r, p, t: f"# content for {p}"
+    mock_get_content.side_effect = lambda o, r, p, t, ref=None: f"# content for {p}"
 
     mock_model = MagicMock()
     mock_model.encode.return_value = np.array([[0.1, 0.2]])
@@ -203,7 +203,7 @@ def test_incremental_indexer_delta_updates(
     mock_get_tree.return_value = tree
     mock_filter.return_value = tree
 
-    def fake_content(owner, repo, path, token):
+    def fake_content(owner, repo, path, token, ref=None):
         if path == "app/auth.py":
             return "auth v2 modified content\n"
         if path == "app/new_file.py":
@@ -292,6 +292,7 @@ def test_incremental_auto_branch_detection(
     assert res.branch == "trunk"
     mock_get_branch.assert_called_once_with("org", "project", None)
     mock_get_sha.assert_called_once_with("org", "project", None, branch="trunk")
+    mock_get_content.assert_called_once_with("org", "project", "main.py", None, ref="trunk")
 
 
 @patch("src.registry.incremental.get_latest_commit_sha")
@@ -355,7 +356,7 @@ def test_incremental_indexing_chroma_integration(tmp_path):
             {"path": "utils.py", "type": "blob", "sha": "u_v1"},
         ]
         mock_filter.return_value = mock_tree.return_value
-        mock_content.side_effect = lambda o, r, p, t: f"def {p.split('.')[0]}():\n    return '{p}'\n"
+        mock_content.side_effect = lambda o, r, p, t, ref=None: f"def {p.split('.')[0]}():\n    return '{p}'\n"
 
         indexer = IncrementalIndexer(vector_store=store, registry=registry)
         res1 = indexer.index_repository(owner="realorg", repo="realrepo", branch="main")
@@ -489,7 +490,7 @@ def test_incremental_indexer_failed_fetch_does_not_poison_shas_and_retries(
         tree_c1,
         IngestionAuditLog(repo_id="org/repo", branch="main", total_scanned=2, total_kept=2),
     )
-    mock_get_content.side_effect = lambda o, r, p, t: f"# {p} v1\n"
+    mock_get_content.side_effect = lambda o, r, p, t, ref=None: f"# {p} v1\n"
 
     indexer = IncrementalIndexer(vector_store=store, registry=registry, embedder_model=mock_model)
     res1 = indexer.index_repository(owner="org", repo="repo", branch="main")
@@ -529,7 +530,7 @@ def test_incremental_indexer_failed_fetch_does_not_poison_shas_and_retries(
     # Retry at commit_2 when GitHub recovers: must NOT short-circuit and must retry b.py & c.py only
     fetched_paths: list[str] = []
 
-    def recover_content(o, r, p, t):
+    def recover_content(o, r, p, t, ref=None):
         fetched_paths.append(p)
         return f"# {p} v2\n"
 
@@ -585,7 +586,7 @@ def test_incremental_indexer_initial_partial_failure_retries_only_failed(
         IngestionAuditLog(repo_id="org/proj", branch="main", total_scanned=3, total_kept=3),
     )
 
-    def flaky_fetch(o, r, p, t):
+    def flaky_fetch(o, r, p, t, ref=None):
         if p == "ok.py":
             return "ok = True\n"
         if p == "bin.dat":
@@ -607,7 +608,7 @@ def test_incremental_indexer_initial_partial_failure_retries_only_failed(
     # Retry: only flaky.py should be fetched
     retried_paths: list[str] = []
 
-    def fixed_fetch(o, r, p, t):
+    def fixed_fetch(o, r, p, t, ref=None):
         retried_paths.append(p)
         return "flaky = False\n"
 
@@ -619,6 +620,40 @@ def test_incremental_indexer_initial_partial_failure_retries_only_failed(
     meta2 = registry.get("org/proj")
     assert meta2.commit_sha == "commit_init"
     assert meta2.file_shas == {"ok.py": "sha_ok", "bin.dat": "sha_bin", "flaky.py": "sha_flaky"}
+
+
+@patch("src.registry.incremental.get_latest_commit_sha")
+@patch("src.registry.incremental.get_repo_tree")
+@patch("src.registry.incremental.audit_filter_files")
+@patch("src.registry.incremental.get_file_content")
+def test_incremental_indexer_forwards_branch_ref_to_content_fetch(
+    mock_get_content, mock_audit_filter, mock_get_tree, mock_get_sha
+):
+    """Ensure non-default branch indexing fetches file contents from that exact branch ref."""
+    from src.observability.models import IngestionAuditLog
+
+    tree = [{"path": "feature.py", "type": "blob", "sha": "sha_feat_1"}]
+    mock_get_sha.return_value = "dev_commit_1"
+    mock_get_tree.return_value = tree
+    mock_audit_filter.return_value = (
+        tree,
+        IngestionAuditLog(repo_id="org/repo", branch="develop", total_scanned=1, total_kept=1),
+    )
+    mock_get_content.return_value = "def feature():\n    return 'develop'\n"
+
+    mock_model = MagicMock()
+    mock_model.encode.return_value = np.array([[0.2, 0.4]])
+
+    store = InMemoryVectorStore()
+    registry = RepoRegistry(storage_path=None)
+    indexer = IncrementalIndexer(vector_store=store, registry=registry, embedder_model=mock_model)
+
+    res = indexer.index_repository(owner="org", repo="repo", token="tok_dev", branch="develop")
+
+    assert res.status == "created"
+    assert res.branch == "develop"
+    mock_get_tree.assert_called_once_with("org", "repo", "tok_dev", branch="develop")
+    mock_get_content.assert_called_once_with("org", "repo", "feature.py", "tok_dev", ref="develop")
 
 
 

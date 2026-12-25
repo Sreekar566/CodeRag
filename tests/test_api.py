@@ -91,7 +91,7 @@ def mock_github():
         mock_route_tree.return_value = sample_tree
         mock_route_filter.return_value = sample_tree
 
-        def _get_content(owner, repo, path, token=None):
+        def _get_content(owner, repo, path, token=None, ref=None):
             if path == "app/auth.py":
                 return (
                     "# Auth module\n"

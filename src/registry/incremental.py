@@ -296,6 +296,7 @@ class IncrementalIndexer:
         repo: str,
         token: str | None,
         files_to_fetch: list[str],
+        ref: str | None = None,
     ) -> tuple[list[dict[str, str]], list[str], list[str]]:
         """
         Fetch file contents from GitHub REST API for files to process.
@@ -308,7 +309,10 @@ class IncrementalIndexer:
 
         for path in files_to_fetch:
             try:
-                content = get_file_content(owner, repo, path, token)
+                if ref is not None:
+                    content = get_file_content(owner, repo, path, token, ref=ref)
+                else:
+                    content = get_file_content(owner, repo, path, token)
                 if content is not None:
                     fetched_files.append({"path": path, "content": content})
                 else:
@@ -326,6 +330,7 @@ class IncrementalIndexer:
         repo: str,
         token: str | None,
         files_to_fetch: list[str],
+        ref: str | None = None,
     ) -> tuple[list[dict[str, str]], list[str]]:
         """
         Fetch file contents from GitHub REST API for files to process.
@@ -336,6 +341,7 @@ class IncrementalIndexer:
             repo=repo,
             token=token,
             files_to_fetch=files_to_fetch,
+            ref=ref,
         )
         return fetched_files, skipped_files
 
@@ -491,12 +497,13 @@ class IncrementalIndexer:
                     audit_log=audit_log,
                 )
 
-            # Step 5: Fetch content for delta files
+            # Step 5: Fetch content for delta files from the target branch
             fetched_files, skipped_files, failed_files = self._fetch_file_contents_with_failures(
                 owner=owner,
                 repo=repo,
                 token=token,
                 files_to_fetch=files_to_fetch,
+                ref=resolved_branch,
             )
             failed_set = set(failed_files)
 

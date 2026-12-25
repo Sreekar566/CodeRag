@@ -136,7 +136,7 @@ def index_repository(
         if not path:
             continue
         try:
-            content = get_file_content(owner, repo, path, token)
+            content = get_file_content(owner, repo, path, token, ref=branch)
             if content is not None:
                 files.append({"path": path, "content": content})
             else:

@@ -71,9 +71,18 @@ def get_file_content(
     repo: str,
     path: str,
     token: str | None = None,
+    ref: str | None = None,
 ) -> str | None:
     """
     Fetch and decode the raw text content of a single file in a repo.
+
+    Args:
+        owner: GitHub repository owner.
+        repo: GitHub repository name.
+        path: File path within the repository.
+        token: Optional GitHub personal access token.
+        ref: Optional Git ref (branch name, tag, or commit SHA) to fetch from.
+            Defaults to the repository's default branch when omitted.
 
     Returns the file content as a string, or None if it's binary/undecodable.
     """
@@ -83,8 +92,12 @@ def get_file_content(
         raise ValueError("File path cannot be empty.")
     url = f"{get_github_api_base()}/repos/{clean_owner}/{clean_repo}/contents/{clean_path}"
     headers = get_auth_headers(token)
+    clean_ref = ref.strip() if isinstance(ref, str) and ref.strip() else None
 
-    response = requests.get(url, headers=headers)
+    if clean_ref:
+        response = requests.get(url, headers=headers, params={"ref": clean_ref})
+    else:
+        response = requests.get(url, headers=headers)
 
     if response.status_code == 404:
         raise ValueError(f"File not found: {clean_path}")
