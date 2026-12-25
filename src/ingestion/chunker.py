@@ -298,7 +298,14 @@ class CodeChunker:
             if end_line >= len(lines):
                 break
 
-            start_word += step
+            # Advance by step, or clamp to the end of the current chunk if
+            # blank-line snapping pulled end_line back past start_word + step
+            # so no source lines are silently skipped between chunks.
+            next_start_word = start_word + step
+            chunk_end_word = cumulative_words[end_line]
+            if start_word < chunk_end_word < next_start_word:
+                next_start_word = chunk_end_word
+            start_word = next_start_word
 
         return chunks
 

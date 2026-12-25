@@ -264,3 +264,79 @@ def test_build_chunk_enforces_safe_line_bounds():
     inverted = build_chunk("test.py", lines, start_line=2, end_line=1)
     assert inverted["start_line"] <= inverted["end_line"]
     assert len(inverted["text"]) > 0
+
+
+def test_chunk_text_backward_snap_does_not_drop_lines():
+    # Default-like config: chunk_size=400, overlap=50, boundary_window=5.
+    # Place a blank line within the search window before end_line followed by
+    # >50 words (so snapping back retreats past start_word + step).
+    lines = [f"l{i} " + " ".join(f"w{j}" for j in range(9)) for i in range(34)]  # 340 words
+    lines.append("")  # line 35 (index 34): blank line at word offset 340
+    lines.append("CRITICAL_DROPPED_LINE " + " ".join(f"d{j}" for j in range(9)))  # 10 words (340..349)
+    for i in range(36, 39):
+        lines.append(f"after{i} " + " ".join(f"a{j}" for j in range(17)))  # 18 words each -> 54 words
+    for i in range(39, 55):
+        lines.append(f"tail{i} " + " ".join(f"t{j}" for j in range(9)))
+
+    text = "\n".join(lines)
+    chunks = chunk_text(text, "demo.py", chunk_size=400, overlap=50, boundary_window=5)
+
+    assert len(chunks) >= 2
+    assert chunks[0]["end_line"] == 34
+    assert chunks[1]["start_line"] == 36
+    assert any("CRITICAL_DROPPED_LINE" in c["text"] for c in chunks)
+
+    # Every non-blank line must be covered by at least one chunk
+    covered_lines = {
+        line_no
+        for c in chunks
+        for line_no in range(c["start_line"], c["end_line"] + 1)
+    }
+    for line_no, content in enumerate(lines, start=1):
+        if content.strip():
+            assert line_no in covered_lines, f"Line {line_no} was dropped from chunks"
+
+
+def test_chunk_text_backward_snap_with_zero_overlap_preserves_all_lines():
+    lines = [
+        "a b c d",          # line 1 (4 words)
+        "",                 # line 2 (blank)
+        "e f g",            # line 3 (3 words)
+        "h i j",            # line 4 (3 words)
+        "k l m n",          # line 5 (4 words)
+    ]
+    text = "\n".join(lines)
+    chunks = chunk_text(text, "zero_overlap.py", chunk_size=10, overlap=0, boundary_window=3)
+
+    assert len(chunks) == 2
+    assert chunks[0]["start_line"] == 1
+    assert chunks[0]["end_line"] == 1
+    assert chunks[1]["start_line"] == 3
+    assert chunks[1]["end_line"] == 5
+
+    covered_lines = {
+        line_no
+        for c in chunks
+        for line_no in range(c["start_line"], c["end_line"] + 1)
+    }
+    for line_no, content in enumerate(lines, start=1):
+        if content.strip():
+            assert line_no in covered_lines, f"Line {line_no} was dropped from chunks"
+
+
+def test_chunk_text_backward_snap_preserves_normal_overlap_when_within_overlap():
+    # When backward snap stays within overlap (chunk_end_word >= start_word + step),
+    # normal sliding-window overlap behavior must be preserved.
+    lines = [f"l{i} " + " ".join(f"w{j}" for j in range(9)) for i in range(38)]  # 380 words
+    lines.append("")  # line 39 (index 38): blank line at word offset 380
+    for i in range(39, 55):
+        lines.append(f"t{i} " + " ".join(f"w{j}" for j in range(9)))  # 10 words each
+
+    text = "\n".join(lines)
+    chunks = chunk_text(text, "normal_overlap.py", chunk_size=400, overlap=50, boundary_window=5)
+
+    assert len(chunks) >= 2
+    assert chunks[0]["end_line"] == 38
+    # Normal step = 350 -> starts inside line 36 (1-based), keeping overlap with chunk 1
+    assert chunks[1]["start_line"] == 36
+    assert chunks[1]["start_line"] <= chunks[0]["end_line"]
