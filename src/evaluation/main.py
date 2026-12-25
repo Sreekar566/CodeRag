@@ -12,11 +12,10 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import sys
 from pathlib import Path
 
-from src.config import VALID_LOG_FORMATS, VALID_LOG_LEVELS
+from src.config import VALID_LLM_PROVIDERS, VALID_LOG_FORMATS, VALID_LOG_LEVELS
 from src.evaluation.benchmark import get_default_benchmark, load_benchmark_from_json
 from src.evaluation.evaluator import CodebaseEvaluator
 from src.llm.base import get_llm_provider
@@ -63,9 +62,9 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--llm",
-        type=str,
+        type=str.lower,
         default=None,
-        choices=["fake", "gemini"],
+        choices=sorted(VALID_LLM_PROVIDERS),
         help="LLM provider for generation evaluation (overrides LLM_PROVIDER env)",
     )
     parser.add_argument(
@@ -94,7 +93,31 @@ def parse_args(args: list[str] | None = None) -> argparse.Namespace:
         choices=sorted(VALID_LOG_FORMATS),
         help="Override logging output format (defaults to LOG_FORMAT env var)",
     )
-    return parser.parse_args(args)
+    parsed = parser.parse_args(args)
+
+    repo_parts = parsed.repo.strip().split("/")
+    if len(repo_parts) != 2 or not repo_parts[0].strip() or not repo_parts[1].strip():
+        parser.error(
+            f"--repo must be in 'owner/repo' format, got '{parsed.repo}'"
+        )
+    parsed.repo = f"{repo_parts[0].strip()}/{repo_parts[1].strip()}"
+
+    if parsed.top_k < 1:
+        parser.error(f"--top-k must be at least 1, got {parsed.top_k}")
+
+    if parsed.collection is not None:
+        cleaned_col = parsed.collection.strip()
+        if not cleaned_col:
+            parser.error("--collection cannot be empty or whitespace")
+        parsed.collection = cleaned_col
+
+    if parsed.benchmark is not None:
+        cleaned_bench = parsed.benchmark.strip()
+        if not cleaned_bench:
+            parser.error("--benchmark cannot be empty or whitespace")
+        parsed.benchmark = cleaned_bench
+
+    return parsed
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -106,9 +129,6 @@ def main(argv: list[str] | None = None) -> int:
         force=True,
     )
 
-    if args.llm:
-        os.environ["LLM_PROVIDER"] = args.llm
-
     target_repo = args.repo
     col_name = args.collection or sanitize_collection_name(target_repo.replace("/", "_"))
 
@@ -118,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
         benchmark_items = get_default_benchmark()
 
     vector_store = get_vector_store()
-    llm_provider = get_llm_provider()
+    llm_provider = get_llm_provider(provider=args.llm)
 
     evaluator = CodebaseEvaluator(
         vector_store=vector_store,

@@ -27,7 +27,7 @@ from src.evaluation.models import (
 )
 from src.llm.base import LLMProvider, get_llm_provider
 from src.rag.engine import RAGEngine
-from src.storage.base import VectorStore, sanitize_collection_name
+from src.storage.base import VectorStore, sanitize_collection_name, validate_top_k
 from src.storage.chroma_store import get_vector_store
 
 logger = logging.getLogger(__name__)
@@ -46,6 +46,19 @@ class CodebaseEvaluator:
         target_repo: str = "miguelgrinberg/microblog",
         collection_name: str | None = None,
     ):
+        clean_repo = target_repo.strip() if isinstance(target_repo, str) else ""
+        if not clean_repo:
+            raise ValueError("target_repo cannot be empty or whitespace.")
+
+        clean_collection = (
+            collection_name.strip()
+            if isinstance(collection_name, str) and collection_name.strip()
+            else None
+        )
+        resolved_collection = clean_collection or sanitize_collection_name(
+            clean_repo.replace("/", "_")
+        )
+
         if rag_engine is not None:
             self.rag_engine = rag_engine
             self.vector_store = rag_engine.vector_store
@@ -56,11 +69,11 @@ class CodebaseEvaluator:
             self.rag_engine = RAGEngine(
                 vector_store=self.vector_store,
                 llm_provider=self.llm_provider,
-                default_collection=collection_name or sanitize_collection_name(target_repo.replace("/", "_")),
+                default_collection=resolved_collection,
             )
 
-        self.target_repo = target_repo
-        self.collection_name = collection_name or sanitize_collection_name(target_repo.replace("/", "_"))
+        self.target_repo = clean_repo
+        self.collection_name = resolved_collection
 
     def evaluate_item(
         self,
@@ -71,6 +84,8 @@ class CodebaseEvaluator:
         """
         Evaluate retrieval and optionally generation for a single benchmark item.
         """
+        validate_top_k(top_k)
+
         # Step 1: Evaluate semantic retrieval
         t0 = time.perf_counter()
         retrieved_chunks = self.vector_store.query(
@@ -190,6 +205,7 @@ class CodebaseEvaluator:
         Run the complete evaluation suite across all benchmark items.
         Computes macro-averaged metrics, category breakdowns, and composite quality score.
         """
+        validate_top_k(top_k)
         items = benchmark_items if benchmark_items is not None else get_default_benchmark()
         results: list[ItemEvalResult] = []
 
@@ -296,7 +312,9 @@ class CodebaseEvaluator:
                 "groundedness": round(g_val, 4),
             }
 
-        provider_name = getattr(self.llm_provider, "model", getattr(self.llm_provider, "model_name", "unknown"))
+        provider_name = str(
+            getattr(self.llm_provider, "model", getattr(self.llm_provider, "model_name", "unknown"))
+        )
 
         return EvaluationReport(
             timestamp=datetime.now(timezone.utc).isoformat(),

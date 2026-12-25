@@ -5,10 +5,12 @@ hallucination rates, and symbol coverage.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable, Sequence
 import re
-from typing import Any, Iterable
+from typing import Any
 
 from src.evaluation.models import GenerationMetrics, RetrievalMetrics
+from src.storage.base import validate_top_k
 
 
 NON_CODE_DOMAIN_SUFFIXES = (
@@ -137,18 +139,20 @@ def is_file_in_expected(candidate: str, expected_files: Iterable[str]) -> bool:
 
 
 def compute_retrieval_metrics(
-    retrieved_chunks: list[dict[str, Any]] | list[str],
-    expected_files: list[str],
+    retrieved_chunks: Sequence[dict[str, Any] | str],
+    expected_files: Sequence[str],
     k: int = 10,
 ) -> RetrievalMetrics:
     """
     Compute ranking and retrieval quality metrics for a single query.
 
     Args:
-        retrieved_chunks: List of chunk dictionaries (with 'path' key) or list of path strings.
+        retrieved_chunks: Sequence of chunk dictionaries (with 'path' key) or path strings.
         expected_files: Ground-truth relevant file paths.
-        k: Maximum retrieval depth to evaluate.
+        k: Maximum retrieval depth to evaluate (must be a positive integer >= 1).
     """
+    validate_top_k(k)
+
     # Extract file paths preserving rank order
     retrieved_paths: list[str] = []
     for item in retrieved_chunks:

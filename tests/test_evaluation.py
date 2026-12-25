@@ -523,6 +523,92 @@ def test_cli_parsing():
     assert args.log_format == "json"
 
 
+def test_retrieval_metrics_validates_k():
+    for invalid_k in (0, -2, True, False, "3"):
+        with pytest.raises(ValueError, match="top_k must be a positive integer"):
+            compute_retrieval_metrics([{"path": "a.py"}], ["a.py"], k=invalid_k)
+
+
+def test_evaluator_input_validation():
+    vector_store = InMemoryVectorStore()
+    fake_llm = FakeLLMProvider()
+
+    for bad_repo in ("", "   "):
+        with pytest.raises(ValueError, match="target_repo cannot be empty"):
+            CodebaseEvaluator(
+                vector_store=vector_store,
+                llm_provider=fake_llm,
+                target_repo=bad_repo,
+            )
+
+    evaluator = CodebaseEvaluator(
+        vector_store=vector_store,
+        llm_provider=fake_llm,
+        target_repo="  octo/app  ",
+    )
+    assert evaluator.target_repo == "octo/app"
+    assert evaluator.collection_name == "octo_app"
+
+    item = BenchmarkItem(id="t1", question="Where?", expected_files=["a.py"])
+    for invalid_k in (0, -1, True):
+        with pytest.raises(ValueError, match="top_k must be a positive integer"):
+            evaluator.evaluate_item(item, top_k=invalid_k, evaluate_generation=False)
+        with pytest.raises(ValueError, match="top_k must be a positive integer"):
+            evaluator.evaluate_benchmark(benchmark_items=[], top_k=invalid_k, evaluate_generation=False)
+
+
+def test_cli_parse_args_validation():
+    normalized = parse_args(["--repo", " foo / bar ", "--llm", "FAKE", "--collection", " my_col ", "--benchmark", " bench.json "])
+    assert normalized.repo == "foo/bar"
+    assert normalized.llm == "fake"
+    assert normalized.collection == "my_col"
+    assert normalized.benchmark == "bench.json"
+
+    invalid_arg_sets = [
+        ["--top-k", "0"],
+        ["--top-k", "-5"],
+        ["--repo", "invalid"],
+        ["--repo", "a/b/c"],
+        ["--repo", "  /repo"],
+        ["--repo", "owner/  "],
+        ["--collection", "   "],
+        ["--benchmark", "   "],
+    ]
+    for argv in invalid_arg_sets:
+        with pytest.raises(SystemExit):
+            parse_args(argv)
+
+
+def test_cli_llm_override_does_not_mutate_env(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("LLM_PROVIDER", raising=False)
+    bench_file = tmp_path / "mini_bench.json"
+    save_benchmark_to_json(
+        bench_file,
+        [BenchmarkItem(id="mini-1", question="What?", expected_files=["app.py"])],
+    )
+
+    import os
+    from unittest.mock import patch
+
+    with patch("src.evaluation.main.get_llm_provider", return_value=FakeLLMProvider()) as mock_get_llm:
+        exit_code = cli_main(
+            [
+                "--repo",
+                "dummy/repo",
+                "--benchmark",
+                str(bench_file),
+                "--top-k",
+                "2",
+                "--llm",
+                "fake",
+                "--retrieval-only",
+            ]
+        )
+    assert exit_code == 0
+    mock_get_llm.assert_called_once_with(provider="fake")
+    assert "LLM_PROVIDER" not in os.environ
+
+
 def test_cli_execution_with_fake_llm(tmp_path: Path):
     # Test CLI execution with output files
     out_json = tmp_path / "report.json"
