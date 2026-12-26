@@ -71,7 +71,7 @@ def test_incremental_indexer_initial_run(
     mock_get_content.side_effect = lambda o, r, p, t, ref=None: f"# content for {p}"
 
     mock_model = MagicMock()
-    mock_model.encode.return_value = np.array([[0.1, 0.2]])
+    mock_model.encode.side_effect = lambda texts: np.array([[0.1, 0.2] for _ in texts])
 
     store = InMemoryVectorStore()
     registry = RepoRegistry(storage_path=None)
@@ -157,8 +157,7 @@ def test_incremental_indexer_unchanged_fast_path(
 def test_incremental_indexer_delta_updates(
     mock_get_content, mock_filter, mock_get_tree, mock_get_sha
 ):
-    # Initial repository state in store & registry
-    store = InMemoryVectorStore()
+    store = InMemoryVectorStore(embed_fn=lambda text: [0.9, 0.9])
     registry = RepoRegistry(storage_path=None)
 
     # Pre-populate store with chunks for 3 files: routes, auth, old_file
@@ -213,7 +212,7 @@ def test_incremental_indexer_delta_updates(
     mock_get_content.side_effect = fake_content
 
     mock_model = MagicMock()
-    mock_model.encode.return_value = np.array([[0.9, 0.9]])
+    mock_model.encode.side_effect = lambda texts: np.array([[0.9, 0.9] for _ in texts])
 
     indexer = IncrementalIndexer(
         vector_store=store,
@@ -275,7 +274,7 @@ def test_incremental_auto_branch_detection(
     mock_get_content.return_value = "print('hello')"
 
     mock_model = MagicMock()
-    mock_model.encode.return_value = np.array([[0.1, 0.2]])
+    mock_model.encode.side_effect = lambda texts: np.array([[0.1, 0.2] for _ in texts])
 
     store = InMemoryVectorStore()
     registry = RepoRegistry(storage_path=None)
@@ -308,7 +307,7 @@ def test_index_repository_with_incremental_flag(
     mock_get_content.return_value = "print('hello')"
 
     mock_model = MagicMock()
-    mock_model.encode.return_value = np.array([[0.1, 0.2]])
+    mock_model.encode.side_effect = lambda texts: np.array([[0.1, 0.2] for _ in texts])
 
     store = InMemoryVectorStore()
     registry = RepoRegistry(storage_path=None)
@@ -474,10 +473,10 @@ def test_incremental_indexer_failed_fetch_does_not_poison_shas_and_retries(
     """
     from src.observability.models import IngestionAuditLog
 
-    store = InMemoryVectorStore()
+    store = InMemoryVectorStore(embed_fn=lambda text: [0.1, 0.2])
     registry = RepoRegistry(storage_path=None)
     mock_model = MagicMock()
-    mock_model.encode.return_value = np.array([[0.1, 0.2]])
+    mock_model.encode.side_effect = lambda texts: np.array([[0.1, 0.2] for _ in texts])
 
     # Commit 1: initial index of a.py and b.py
     tree_c1 = [
@@ -572,7 +571,7 @@ def test_incremental_indexer_initial_partial_failure_retries_only_failed(
     store = InMemoryVectorStore()
     registry = RepoRegistry(storage_path=None)
     mock_model = MagicMock()
-    mock_model.encode.return_value = np.array([[0.1, 0.2]])
+    mock_model.encode.side_effect = lambda texts: np.array([[0.1, 0.2] for _ in texts])
 
     tree = [
         {"path": "ok.py", "type": "blob", "sha": "sha_ok"},

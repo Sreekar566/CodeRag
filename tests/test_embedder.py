@@ -2,7 +2,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 import numpy as np
 
-from src.embedding.embedder import embed_chunks, embed_query, embed_texts
+import src.embedding.embedder as embedder_mod
+from src.embedding.embedder import embed_chunks, embed_query, embed_texts, get_model
 
 
 def test_embed_chunks_empty():
@@ -79,6 +80,82 @@ def test_embed_texts_mocked():
     vecs = embed_texts(["text 1", "text 2"], model=mock_model)
     assert vecs == [[0.1, 0.2], [0.3, 0.4]]
     assert embed_texts([], model=mock_model) == []
+
+
+def test_dynamic_model_name_resolves_from_settings(monkeypatch):
+    monkeypatch.setenv("EMBEDDING_MODEL", "custom/code-embed-v2")
+    assert embedder_mod.get_embedding_model_name() == "custom/code-embed-v2"
+    assert embedder_mod.MODEL_NAME == "custom/code-embed-v2"
+
+
+def test_get_model_validation_and_whitespace_stripping(monkeypatch):
+    with pytest.raises(ValueError, match="non-empty string"):
+        get_model("")
+    with pytest.raises(ValueError, match="non-empty string"):
+        get_model("   ")
+    with pytest.raises(ValueError, match="non-empty string"):
+        get_model(123)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(embedder_mod, "_model", None)
+    monkeypatch.setattr(embedder_mod, "_loaded_model_name", None)
+    mock_st_instance = MagicMock()
+    with patch("src.embedding.embedder.SentenceTransformer", return_value=mock_st_instance) as mock_st:
+        loaded = get_model("  custom/trimmed-model  ")
+        assert loaded is mock_st_instance
+        mock_st.assert_called_once_with("custom/trimmed-model")
+        # Reset cache so other tests remain isolated
+        monkeypatch.setattr(embedder_mod, "_model", None)
+        monkeypatch.setattr(embedder_mod, "_loaded_model_name", None)
+
+
+def test_embed_query_validation_and_stripping():
+    with pytest.raises(ValueError, match="cannot be empty"):
+        embed_query("   \t\n  ")
+    with pytest.raises(ValueError, match="cannot be empty"):
+        embed_query(None)  # type: ignore[arg-type]
+
+    mock_model = MagicMock()
+    mock_model.encode.return_value = np.array([0.4, 0.5])
+    assert embed_query("  find auth middleware  ", model=mock_model) == [0.4, 0.5]
+    mock_model.encode.assert_called_once_with("find auth middleware")
+
+
+def test_embed_chunks_validation():
+    mock_model = MagicMock()
+    with pytest.raises(ValueError, match="index 0 must contain a string 'text' field"):
+        embed_chunks([{"path": "app.py"}], model=mock_model)
+    with pytest.raises(ValueError, match="index 1 must contain a string 'text' field"):
+        embed_chunks(
+            [{"path": "a.py", "text": "ok"}, {"path": "b.py", "text": None}],
+            model=mock_model,
+        )
+    mock_model.encode.assert_not_called()
+
+    # Non-string path should not crash language detection
+    mock_model.encode.return_value = [[0.1, 0.2]]
+    chunks = [{"path": None, "text": "pass"}]
+    result = embed_chunks(chunks, model=mock_model)
+    assert result[0]["embedding"] == [0.1, 0.2]
+    assert "language" not in result[0]
+
+    # Mismatched embedding count must raise instead of silently dropping chunks
+    mock_model.encode.return_value = [[0.1, 0.2]]
+    with pytest.raises(ValueError, match="Embedding count mismatch"):
+        embed_chunks(
+            [{"path": "a.py", "text": "one"}, {"path": "b.py", "text": "two"}],
+            model=mock_model,
+        )
+
+
+def test_embed_texts_validation():
+    mock_model = MagicMock()
+    with pytest.raises(ValueError, match="Text at index 1 must be a string"):
+        embed_texts(["ok", 42], model=mock_model)  # type: ignore[list-item]
+    mock_model.encode.assert_not_called()
+
+    mock_model.encode.return_value = [[0.1, 0.2]]
+    with pytest.raises(ValueError, match="Embedding count mismatch"):
+        embed_texts(["one", "two"], model=mock_model)
 
 
 @pytest.mark.integration
