@@ -11,9 +11,24 @@ import threading
 import time
 from typing import Any
 
-from src.observability.models import IngestionAuditLog, MetricsSummary, QueryTelemetry
+from src.observability.models import (
+    HttpMetricsSnapshot,
+    IngestionAuditLog,
+    MetricsSummary,
+    QueryTelemetry,
+)
 
 logger = logging.getLogger(__name__)
+
+_STANDARD_HTTP_METHODS: frozenset[str] = frozenset({
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "HEAD",
+    "OPTIONS",
+})
 
 
 def _percentile(values: list[float], percent: float) -> float:
@@ -42,8 +57,54 @@ class TelemetryCollector:
         self.max_history = max_history
         self._queries: deque[QueryTelemetry] = deque(maxlen=max_history)
         self._audits: dict[str, IngestionAuditLog] = {}
+        self._http_in_flight: int = 0
+        self._http_request_counts: dict[tuple[str, str, str], int] = {}
+        self._http_duration_sum_ms: dict[tuple[str, str], float] = {}
+        self._http_duration_count: dict[tuple[str, str], int] = {}
         self._start_time = time.time()
         self._lock = threading.Lock()
+
+    def increment_http_in_flight(self) -> None:
+        """Increment the count of currently active HTTP requests."""
+        with self._lock:
+            self._http_in_flight += 1
+
+    def decrement_http_in_flight(self) -> None:
+        """Decrement the count of currently active HTTP requests (clamped at 0)."""
+        with self._lock:
+            self._http_in_flight = max(0, self._http_in_flight - 1)
+
+    def record_http_request(
+        self,
+        method: str,
+        route: str,
+        status_code: int,
+        duration_ms: float,
+    ) -> None:
+        """Record an HTTP request completion with normalized low-cardinality labels."""
+        raw_method = method.upper().strip() if isinstance(method, str) else ""
+        norm_method = raw_method if raw_method in _STANDARD_HTTP_METHODS else "OTHER"
+        norm_route = route.strip() if isinstance(route, str) and route.strip() else "unmatched"
+        norm_status = str(int(status_code))
+        safe_duration = max(0.0, float(duration_ms))
+
+        count_key = (norm_method, norm_route, norm_status)
+        dur_key = (norm_method, norm_route)
+
+        with self._lock:
+            self._http_request_counts[count_key] = self._http_request_counts.get(count_key, 0) + 1
+            self._http_duration_sum_ms[dur_key] = self._http_duration_sum_ms.get(dur_key, 0.0) + safe_duration
+            self._http_duration_count[dur_key] = self._http_duration_count.get(dur_key, 0) + 1
+
+    def get_http_metrics(self) -> HttpMetricsSnapshot:
+        """Return a thread-safe snapshot of recorded HTTP request metrics."""
+        with self._lock:
+            return HttpMetricsSnapshot(
+                in_flight=self._http_in_flight,
+                request_counts=dict(self._http_request_counts),
+                duration_sum_ms=dict(self._http_duration_sum_ms),
+                duration_count=dict(self._http_duration_count),
+            )
 
     def record_query(self, telemetry: QueryTelemetry) -> None:
         """Record a query telemetry event."""
@@ -143,10 +204,13 @@ class TelemetryCollector:
         )
 
     def clear(self) -> None:
-        """Clear query history and audits (primarily for unit test isolation)."""
+        """Clear query history, audits, and HTTP counters (primarily for unit test isolation)."""
         with self._lock:
             self._queries.clear()
             self._audits.clear()
+            self._http_request_counts.clear()
+            self._http_duration_sum_ms.clear()
+            self._http_duration_count.clear()
             self._start_time = time.time()
 
 

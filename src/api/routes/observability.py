@@ -47,7 +47,11 @@ def _build_prometheus_response(
     except Exception:
         pass
 
-    body = format_prometheus_metrics(summary, extra_gauges=extra_gauges)
+    body = format_prometheus_metrics(
+        summary,
+        extra_gauges=extra_gauges,
+        http_metrics=collector.get_http_metrics(),
+    )
     return Response(content=body, media_type=PROMETHEUS_MEDIA_TYPE)
 
 

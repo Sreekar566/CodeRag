@@ -5,20 +5,26 @@ into official Prometheus text exposition format (version 0.0.4).
 """
 from __future__ import annotations
 
-from typing import Any
-from src.observability.models import MetricsSummary
+from src.observability.models import HttpMetricsSnapshot, MetricsSummary
+
+
+def _escape_label_value(value: str) -> str:
+    """Escape a Prometheus label value per text exposition format v0.0.4."""
+    return value.replace("\\", "\\\\").replace("\n", "\\n").replace('"', '\\"')
 
 
 def format_prometheus_metrics(
     summary: MetricsSummary,
     extra_gauges: dict[str, float | int] | None = None,
+    http_metrics: HttpMetricsSnapshot | None = None,
 ) -> str:
     """
-    Format MetricsSummary and optional extra metrics into Prometheus text format v0.0.4.
+    Format MetricsSummary and optional extra/HTTP metrics into Prometheus text format v0.0.4.
 
     Args:
         summary: Aggregated MetricsSummary instance from TelemetryCollector.
         extra_gauges: Optional dictionary of additional gauge metric names and values.
+        http_metrics: Optional HttpMetricsSnapshot for per-route HTTP request telemetry.
 
     Returns:
         String containing Prometheus-compliant metric definitions and samples.
@@ -72,7 +78,38 @@ def format_prometheus_metrics(
         val = summary.avg_stage_latencies_ms.get(stage, 0.0)
         lines.append(f'coderag_stage_latency_ms{{stage="{stage}"}} {val:.2f}')
 
-    # 9. Optional Extra Gauges (e.g. repos count, collections count)
+    # 9. Optional HTTP Request Metrics
+    if http_metrics is not None:
+        lines.append("# HELP coderag_http_requests_in_flight Number of HTTP requests currently being processed.")
+        lines.append("# TYPE coderag_http_requests_in_flight gauge")
+        lines.append(f"coderag_http_requests_in_flight {http_metrics.in_flight}")
+
+        if http_metrics.request_counts:
+            lines.append("# HELP coderag_http_requests_total Total number of HTTP requests processed by method, route, and status code.")
+            lines.append("# TYPE coderag_http_requests_total counter")
+            for (method, route, status_code), count in sorted(http_metrics.request_counts.items()):
+                m = _escape_label_value(method)
+                r = _escape_label_value(route)
+                s = _escape_label_value(status_code)
+                lines.append(f'coderag_http_requests_total{{method="{m}",route="{r}",status="{s}"}} {count}')
+
+        if http_metrics.duration_sum_ms:
+            lines.append("# HELP coderag_http_request_duration_ms_sum Total accumulated HTTP request duration in milliseconds by method and route.")
+            lines.append("# TYPE coderag_http_request_duration_ms_sum counter")
+            for (method, route), total_ms in sorted(http_metrics.duration_sum_ms.items()):
+                m = _escape_label_value(method)
+                r = _escape_label_value(route)
+                lines.append(f'coderag_http_request_duration_ms_sum{{method="{m}",route="{r}"}} {total_ms:.2f}')
+
+        if http_metrics.duration_count:
+            lines.append("# HELP coderag_http_request_duration_ms_count Total count of timed HTTP requests by method and route.")
+            lines.append("# TYPE coderag_http_request_duration_ms_count counter")
+            for (method, route), count in sorted(http_metrics.duration_count.items()):
+                m = _escape_label_value(method)
+                r = _escape_label_value(route)
+                lines.append(f'coderag_http_request_duration_ms_count{{method="{m}",route="{r}"}} {count}')
+
+    # 10. Optional Extra Gauges (e.g. repos count, collections count)
     if extra_gauges:
         for name, value in extra_gauges.items():
             clean_name = name.strip()

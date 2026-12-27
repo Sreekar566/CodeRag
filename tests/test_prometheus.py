@@ -12,7 +12,7 @@ from starlette.testclient import TestClient
 from src.api.app import create_app
 from src.api.dependencies import get_registry, get_storage, get_telemetry
 from src.observability.collector import TelemetryCollector
-from src.observability.models import MetricsSummary, QueryTelemetry
+from src.observability.models import HttpMetricsSnapshot, MetricsSummary, QueryTelemetry
 from src.observability.prometheus import format_prometheus_metrics
 from src.registry.registry import RepoRegistry
 from src.storage.memory_store import InMemoryVectorStore
@@ -167,3 +167,106 @@ def test_api_client_get_prometheus_metrics(prom_client, monkeypatch):
     text = api_cli.get_prometheus_metrics()
     assert isinstance(text, str)
     assert "coderag_queries_total 1" in text
+
+
+def test_format_prometheus_metrics_with_http_metrics_and_escaping() -> None:
+    """Verify HTTP request metrics render in valid Prometheus v0.0.4 format with escaped labels."""
+    summary = MetricsSummary(uptime_seconds=5.0)
+    http_metrics = HttpMetricsSnapshot(
+        in_flight=2,
+        request_counts={
+            ("GET", "/repos/{owner}/{repo}", "200"): 4,
+            ("POST", '/weird"route\\path\n', "500"): 1,
+        },
+        duration_sum_ms={
+            ("GET", "/repos/{owner}/{repo}"): 12.345,
+            ("POST", '/weird"route\\path\n'): 99.5,
+        },
+        duration_count={
+            ("GET", "/repos/{owner}/{repo}"): 4,
+            ("POST", '/weird"route\\path\n'): 1,
+        },
+    )
+
+    output = format_prometheus_metrics(summary, http_metrics=http_metrics)
+
+    assert "# HELP coderag_http_requests_in_flight" in output
+    assert "# TYPE coderag_http_requests_in_flight gauge" in output
+    assert "coderag_http_requests_in_flight 2" in output
+    assert "# TYPE coderag_http_requests_total counter" in output
+    assert 'coderag_http_requests_total{method="GET",route="/repos/{owner}/{repo}",status="200"} 4' in output
+    assert 'coderag_http_requests_total{method="POST",route="/weird\\"route\\\\path\\n",status="500"} 1' in output
+    assert 'coderag_http_request_duration_ms_sum{method="GET",route="/repos/{owner}/{repo}"} 12.35' in output
+    assert 'coderag_http_request_duration_ms_count{method="GET",route="/repos/{owner}/{repo}"} 4' in output
+    assert output.endswith("\n")
+
+
+def test_api_prometheus_endpoint_includes_http_metrics(prom_client) -> None:
+    """Verify middleware records HTTP metrics by route template and exposes them on /metrics/prometheus."""
+    client, collector = prom_client
+
+    assert client.get("/health/live").status_code == 200
+    assert client.get("/repos/octocat/hello-world").status_code == 404
+    assert client.get("/nonexistent-scanner-path-123").status_code == 404
+
+    prom_resp = client.get("/metrics/prometheus")
+    assert prom_resp.status_code == 200
+    body = prom_resp.text
+
+    assert 'coderag_http_requests_total{method="GET",route="/health/live",status="200"} 1' in body
+    # Parameterized route uses template path rather than raw owner/repo values
+    assert 'coderag_http_requests_total{method="GET",route="/repos/{owner}/{repo}",status="404"} 1' in body
+    assert "octocat" not in body
+    # Unmatched paths collapse into a single bounded label
+    assert 'coderag_http_requests_total{method="GET",route="unmatched",status="404"} 1' in body
+    assert "nonexistent-scanner-path-123" not in body
+    # Current scrape request itself is counted as in-flight
+    assert "coderag_http_requests_in_flight 1" in body
+    assert 'coderag_http_request_duration_ms_count{method="GET",route="/health/live"} 1' in body
+
+    # After request completes, in-flight gauge returns to 0
+    assert collector.get_http_metrics().in_flight == 0
+
+
+def test_collector_http_metrics_normalization_and_clear() -> None:
+    """Verify non-standard HTTP methods normalize to OTHER and clear() preserves live in-flight count."""
+    collector = TelemetryCollector()
+    collector.increment_http_in_flight()
+    collector.record_http_request("PROPFIND", "/dav", 405, 3.2)
+    collector.record_http_request("get", "", 200, -1.0)
+
+    snapshot = collector.get_http_metrics()
+    assert snapshot.in_flight == 1
+    assert snapshot.request_counts[("OTHER", "/dav", "405")] == 1
+    assert snapshot.request_counts[("GET", "unmatched", "200")] == 1
+    assert snapshot.duration_sum_ms[("GET", "unmatched")] == 0.0
+
+    snap_dict = snapshot.to_dict()
+    assert snap_dict["in_flight"] == 1
+    assert len(snap_dict["request_counts"]) == 2
+    assert len(snap_dict["durations"]) == 2
+
+    collector.clear()
+    after_clear = collector.get_http_metrics()
+    assert after_clear.in_flight == 1
+    assert after_clear.request_counts == {}
+    assert after_clear.duration_sum_ms == {}
+    assert after_clear.duration_count == {}
+
+    collector.decrement_http_in_flight()
+    collector.decrement_http_in_flight()  # clamped at 0
+    assert collector.get_http_metrics().in_flight == 0
+
+
+def test_api_reset_metrics_does_not_underflow_in_flight(prom_client) -> None:
+    """Verify DELETE /metrics resets counters without leaving negative in-flight gauges."""
+    client, collector = prom_client
+    assert client.get("/health/live").status_code == 200
+    assert collector.get_http_metrics().request_counts
+
+    resp = client.delete("/metrics")
+    assert resp.status_code == 200
+    snapshot = collector.get_http_metrics()
+    assert snapshot.in_flight == 0
+    # Only the in-progress DELETE /metrics completion itself is recorded after clear()
+    assert snapshot.request_counts == {("DELETE", "/metrics", "200"): 1}

@@ -331,8 +331,41 @@ def test_middleware_attaches_structured_extra_fields(caplog):
     rec = completed[0]
     assert getattr(rec, "http_method", None) == "GET"
     assert getattr(rec, "http_path", None) == "/items"
+    assert getattr(rec, "http_route", None) == "/items"
     assert getattr(rec, "status_code", None) == 200
     assert isinstance(getattr(rec, "duration_ms", None), float)
+
+
+def test_middleware_records_http_metrics_with_route_template_and_exceptions():
+    """Verify RequestTracingMiddleware records route templates and 500 errors in HTTP metrics."""
+    from src.observability.collector import TelemetryCollector
+
+    collector = TelemetryCollector()
+    test_app = FastAPI()
+    test_app.add_middleware(RequestTracingMiddleware, collector=collector)
+
+    @test_app.get("/users/{user_id}")
+    def get_user(user_id: str):
+        return {"user_id": user_id}
+
+    @test_app.get("/boom")
+    def boom():
+        raise RuntimeError("kaboom")
+
+    client = TestClient(test_app, raise_server_exceptions=False)
+    assert client.get("/users/alice").status_code == 200
+    assert client.get("/users/bob").status_code == 200
+    assert client.get("/boom").status_code == 500
+    assert client.get("/missing/path").status_code == 404
+
+    snapshot = collector.get_http_metrics()
+    assert snapshot.in_flight == 0
+    assert snapshot.request_counts[("GET", "/users/{user_id}", "200")] == 2
+    assert snapshot.request_counts[("GET", "/boom", "500")] == 1
+    assert snapshot.request_counts[("GET", "unmatched", "404")] == 1
+    assert snapshot.duration_count[("GET", "/users/{user_id}")] == 2
+    assert snapshot.duration_count[("GET", "/boom")] == 1
+    assert snapshot.duration_count[("GET", "unmatched")] == 1
 
 
 def test_app_lifespan_emits_startup_and_shutdown_logs(caplog, monkeypatch):

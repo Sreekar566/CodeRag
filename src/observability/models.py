@@ -281,3 +281,33 @@ class MetricsSummary:
             "error_count": self.error_count,
             "uptime_seconds": round(self.uptime_seconds, 1),
         }
+
+
+@dataclass
+class HttpMetricsSnapshot:
+    """
+    Point-in-time snapshot of HTTP request counters, latency aggregates,
+    and active in-flight requests for Prometheus exposition.
+    """
+    in_flight: int = 0
+    request_counts: dict[tuple[str, str, str], int] = field(default_factory=dict)
+    duration_sum_ms: dict[tuple[str, str], float] = field(default_factory=dict)
+    duration_count: dict[tuple[str, str], int] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "in_flight": self.in_flight,
+            "request_counts": [
+                {"method": method, "route": route, "status": status, "count": count}
+                for (method, route, status), count in sorted(self.request_counts.items())
+            ],
+            "durations": [
+                {
+                    "method": method,
+                    "route": route,
+                    "count": self.duration_count.get((method, route), 0),
+                    "sum_ms": round(total_ms, 2),
+                }
+                for (method, route), total_ms in sorted(self.duration_sum_ms.items())
+            ],
+        }

@@ -12,6 +12,7 @@ from src.observability.models import (
     FilteredFileRecord,
     IngestionAuditLog,
     QueryTelemetry,
+    HttpMetricsSnapshot,
     MetricsSummary,
 )
 from src.observability.collector import (
@@ -37,6 +38,7 @@ __all__ = [
     "FilteredFileRecord",
     "IngestionAuditLog",
     "QueryTelemetry",
+    "HttpMetricsSnapshot",
     "MetricsSummary",
     "TelemetryCollector",
     "get_telemetry_collector",
