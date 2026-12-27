@@ -8,6 +8,8 @@ from src.rag.reranker import (
     compute_lexical_score,
     compute_path_score,
     compute_definition_score,
+    _extract_line_int,
+    _extract_score,
     merge_overlapping_chunks,
     ReRanker,
     rerank_chunks,
@@ -251,3 +253,157 @@ class TestReRanker:
         reranked = rerank_chunks("compute_sum", chunks)
         assert len(reranked) == 2
         assert reranked[0]["path"] == "a.py"
+
+    def test_empty_inputs_return_empty_or_zero(self):
+        assert extract_query_keywords("") == []
+        assert compute_lexical_score("", ["auth"]) == 0.0
+        assert compute_lexical_score("def auth(): pass", []) == 0.0
+        assert compute_path_score("", ["auth"]) == 0.0
+        assert compute_path_score("app/auth.py", []) == 0.0
+        assert compute_definition_score("", ["auth"]) == 0.0
+        assert compute_definition_score("def auth(): pass", []) == 0.0
+        assert merge_overlapping_chunks([]) == []
+        assert ReRanker().rerank("auth", []) == []
+
+    def test_extract_line_int_metadata_and_invalid_values(self):
+        chunk_meta = {"metadata": {"start_line": "12", "end_line": 20}}
+        assert _extract_line_int(chunk_meta, "start_line") == 12
+        assert _extract_line_int(chunk_meta, "end_line") == 20
+        assert _extract_line_int(chunk_meta, "missing") is None
+
+        chunk_invalid = {"start_line": "not-an-int", "metadata": {"start_line": 5}}
+        assert _extract_line_int(chunk_invalid, "start_line") is None
+
+        chunk_invalid_type = {"start_line": {"bad": True}}
+        assert _extract_line_int(chunk_invalid_type, "start_line") is None
+
+    def test_extract_score_invalid_values_use_default(self):
+        assert _extract_score({"similarity": "0.75"}, "similarity", 0.1) == 0.75
+        assert _extract_score({"similarity": "bad"}, "similarity", 0.25) == 0.25
+        assert _extract_score({"similarity": None}, "similarity", 0.3) == 0.3
+        assert _extract_score({"similarity": [1, 2]}, "similarity", 0.4) == 0.4
+
+    def test_compute_definition_score_multiple_languages(self):
+        assert compute_definition_score("function verifyToken(t) {}", ["verifytoken"]) == 1.0
+        assert compute_definition_score("pub fn parse_config() {}", ["parse_config"]) == 1.0
+        assert compute_definition_score("let authState = {};", ["authstate"]) == 1.0
+        assert compute_definition_score("var sessionId = null;", ["sessionid"]) == 1.0
+
+    def test_merge_chunks_single_chunk_returns_copy(self):
+        original = {"path": "a.py", "start_line": 1, "end_line": 3, "text": "x"}
+        merged = merge_overlapping_chunks([original])
+        assert len(merged) == 1
+        assert merged[0] == original
+        assert merged[0] is not original
+
+    def test_merge_chunks_same_file_with_gap_kept_separate(self):
+        meta1 = {"path": "app/service.py", "start_line": 1, "end_line": 3}
+        meta2 = {"path": "app/service.py", "start_line": 10, "end_line": 12}
+        c1 = {
+            "path": "app/service.py",
+            "start_line": 1,
+            "end_line": 3,
+            "text": "l1\nl2\nl3",
+            "metadata": meta1,
+        }
+        c2 = {
+            "path": "app/service.py",
+            "start_line": 10,
+            "end_line": 12,
+            "text": "l10\nl11\nl12",
+            "metadata": meta2,
+        }
+        merged = merge_overlapping_chunks([c2, c1])
+        assert len(merged) == 2
+        assert merged[0]["start_line"] == 1
+        assert merged[0]["end_line"] == 3
+        assert merged[1]["start_line"] == 10
+        assert merged[1]["end_line"] == 12
+        assert merged[1]["metadata"] is not meta2
+
+    def test_merge_chunks_valid_followed_by_missing_end_line(self):
+        meta2 = {"path": "a.py", "start_line": 10}
+        c1 = {"path": "a.py", "start_line": 1, "end_line": 4, "text": "l1\nl2\nl3\nl4"}
+        c2 = {"path": "a.py", "start_line": 10, "end_line": None, "text": "tail", "metadata": meta2}
+        merged = merge_overlapping_chunks([c1, c2])
+        assert len(merged) == 2
+        assert merged[0]["start_line"] == 1
+        assert merged[0]["end_line"] == 4
+        assert merged[1]["text"] == "tail"
+        assert merged[1]["metadata"] is not meta2
+
+    def test_merge_chunks_preserves_max_score_and_repo_prefixed_id(self):
+        c1 = {
+            "repo": "acme/web",
+            "path": "src/auth.py",
+            "start_line": 10,
+            "end_line": 14,
+            "text": "l10\nl11\nl12\nl13\nl14",
+            "score": 0.4,
+            "similarity": 0.4,
+        }
+        c2 = {
+            "repo": "acme/web",
+            "path": "src/auth.py",
+            "start_line": 13,
+            "end_line": 16,
+            "text": "l13\nl14\nl15\nl16",
+            "score": 0.9,
+            "similarity": 0.85,
+        }
+        merged = merge_overlapping_chunks([c1, c2])
+        assert len(merged) == 1
+        assert merged[0]["id"] == "acme/web:src/auth.py:10-16"
+        assert merged[0]["score"] == 0.9
+        assert merged[0]["similarity"] == 0.85
+
+    def test_merge_chunks_fallback_when_line_count_mismatches_range(self):
+        c1 = {
+            "path": "a.py",
+            "start_line": 1,
+            "end_line": 5,
+            "text": "a\nb\nc\nd\ne",
+        }
+        c2 = {
+            "path": "a.py",
+            "start_line": 2,
+            "end_line": 8,
+            "text": "b\nf",
+        }
+        merged = merge_overlapping_chunks([c1, c2])
+        assert len(merged) == 1
+        assert merged[0]["end_line"] == 8
+        assert merged[0]["text"] == "a\nb\nc\nd\ne\nf"
+
+    def test_merge_chunks_uses_metadata_line_numbers(self):
+        c1 = {"metadata": {"path": "m.py", "start_line": 1, "end_line": 2}, "text": "a\nb"}
+        c2 = {"metadata": {"path": "m.py", "start_line": 2, "end_line": 3}, "text": "b\nc"}
+        merged = merge_overlapping_chunks([c1, c2])
+        assert len(merged) == 1
+        assert merged[0]["start_line"] == 1
+        assert merged[0]["end_line"] == 3
+        assert merged[0]["text"] == "a\nb\nc"
+
+    def test_reranker_invalid_similarity_and_clamping(self):
+        chunks = [
+            {"metadata": {"path": "a.py"}, "text": "plain text", "similarity": "invalid"},
+            {"metadata": {"path": "b.py"}, "text": "plain text", "similarity": 1.8},
+            {"metadata": {"path": "c.py"}, "text": "plain text", "similarity": -0.5},
+        ]
+        reranked = ReRanker(
+            semantic_weight=1.0,
+            lexical_weight=0.0,
+            path_weight=0.0,
+            definition_weight=0.0,
+        ).rerank("unrelated", chunks)
+        by_path = {c["metadata"]["path"]: c["rerank_score"] for c in reranked}
+        assert by_path["a.py"] == 0.5
+        assert by_path["b.py"] == 1.0
+        assert by_path["c.py"] == 0.0
+
+    def test_reranker_respects_merge_overlapping_false(self):
+        c1 = {"path": "a.py", "start_line": 1, "end_line": 3, "text": "l1\nl2\nl3", "score": 0.6}
+        c2 = {"path": "a.py", "start_line": 2, "end_line": 4, "text": "l2\nl3\nl4", "score": 0.9}
+        reranked = rerank_chunks("line", [c1, c2], merge_overlapping=False)
+        assert len(reranked) == 2
+        assert reranked[0]["score"] == 0.9
