@@ -406,3 +406,159 @@ class TestRAGEngine:
         assert citations[0].path == ".github/workflows/ci.yml"
         assert citations[0].repo == "org/repo"
         assert citations[0].language == "yaml"
+
+    def test_resolve_citations_prefers_overlapping_line_range(self):
+        """Ensure _resolve_citations attaches the snippet whose line range matches the citation."""
+        engine = RAGEngine(
+            vector_store=MagicMock(),
+            llm_provider=MagicMock(),
+        )
+        answer = "Logout is handled in `app/auth/routes.py:110-125`."
+        chunks = [
+            {
+                "path": "app/auth/routes.py",
+                "start_line": 1,
+                "end_line": 40,
+                "language": "python",
+                "text": "def login(): pass",
+                "repo": "org/backend",
+            },
+            {
+                "path": "app/auth/routes.py",
+                "start_line": 100,
+                "end_line": 140,
+                "language": "python",
+                "text": "def logout(): pass",
+                "repo": "org/backend",
+            },
+        ]
+        citations, _ = engine._resolve_citations(answer, chunks)
+        assert len(citations) == 1
+        assert citations[0].snippet == "def logout(): pass"
+        assert citations[0].repo == "org/backend"
+        assert citations[0].language == "python"
+
+    def test_resolve_citations_prefers_largest_overlap_and_closest_disjoint(self):
+        """Ensure _resolve_citations selects largest line overlap, or nearest chunk when disjoint."""
+        engine = RAGEngine(
+            vector_store=MagicMock(),
+            llm_provider=MagicMock(),
+        )
+        chunks = [
+            {
+                "path": "app/service.py",
+                "start_line": 1,
+                "end_line": 40,
+                "language": "python",
+                "text": "early chunk",
+            },
+            {
+                "path": "app/service.py",
+                "start_line": 35,
+                "end_line": 70,
+                "language": "python",
+                "text": "main overlap chunk",
+            },
+            {
+                "path": "app/service.py",
+                "start_line": 120,
+                "end_line": 150,
+                "language": "python",
+                "text": "late chunk",
+            },
+        ]
+        overlap_cits, _ = engine._resolve_citations("See `app/service.py:38-55`.", chunks)
+        assert len(overlap_cits) == 1
+        assert overlap_cits[0].snippet == "main overlap chunk"
+
+        disjoint_cits, _ = engine._resolve_citations("See `app/service.py:110-115`.", chunks)
+        assert len(disjoint_cits) == 1
+        assert disjoint_cits[0].snippet == "late chunk"
+
+    def test_resolve_citations_matches_short_and_case_insensitive_repo(self):
+        """Ensure _resolve_citations matches short repo names and case variants without crossing repos."""
+        engine = RAGEngine(
+            vector_store=MagicMock(),
+            llm_provider=MagicMock(),
+        )
+        chunks = [
+            {
+                "path": "src/app.py",
+                "start_line": 1,
+                "end_line": 20,
+                "language": "python",
+                "text": "frontend app",
+                "repo": "myorg/frontend",
+            },
+            {
+                "path": "src/app.py",
+                "start_line": 1,
+                "end_line": 20,
+                "language": "python",
+                "text": "backend app",
+                "repo": "MyOrg/Backend",
+            },
+        ]
+        answer = "Handled in `backend:src/app.py:5-15`."
+        citations, _ = engine._resolve_citations(answer, chunks)
+        assert len(citations) == 1
+        assert citations[0].snippet == "backend app"
+        assert citations[0].language == "python"
+
+    def test_resolve_citations_reads_line_numbers_from_metadata(self):
+        """Ensure _resolve_citations falls back to metadata line ranges for overlap matching."""
+        engine = RAGEngine(
+            vector_store=MagicMock(),
+            llm_provider=MagicMock(),
+        )
+        chunks = [
+            {
+                "text": "first section",
+                "metadata": {
+                    "path": "app/views.py",
+                    "start_line": 1,
+                    "end_line": 25,
+                    "language": "python",
+                    "repo": "org/web",
+                },
+            },
+            {
+                "text": "second section",
+                "metadata": {
+                    "path": "app/views.py",
+                    "start_line": 50,
+                    "end_line": 80,
+                    "language": "python",
+                    "repo": "org/web",
+                },
+            },
+        ]
+        citations, _ = engine._resolve_citations("See `app/views.py:60-70`.", chunks)
+        assert len(citations) == 1
+        assert citations[0].snippet == "second section"
+        assert citations[0].repo == "org/web"
+        assert citations[0].language == "python"
+
+    def test_resolve_citations_prefers_overlap_over_missing_line_metadata(self):
+        """Ensure a chunk with overlapping lines beats a path-only chunk lacking line info."""
+        engine = RAGEngine(
+            vector_store=MagicMock(),
+            llm_provider=MagicMock(),
+        )
+        chunks = [
+            {
+                "path": "app/utils.py",
+                "language": "python",
+                "text": "no line metadata",
+            },
+            {
+                "path": "app/utils.py",
+                "start_line": 20,
+                "end_line": 40,
+                "language": "python",
+                "text": "exact overlapping chunk",
+            },
+        ]
+        citations, _ = engine._resolve_citations("See `app/utils.py:25-35`.", chunks)
+        assert len(citations) == 1
+        assert citations[0].snippet == "exact overlapping chunk"

@@ -12,7 +12,12 @@ from src.config import get_settings
 from src.storage.base import VectorStore, sanitize_collection_name, validate_top_k
 from src.storage.chroma_store import get_vector_store
 from src.llm.base import LLMProvider, get_llm_provider
-from src.rag.citations import Citation, extract_citations_from_text, citations_from_chunks
+from src.rag.citations import (
+    Citation,
+    _safe_line_number,
+    citations_from_chunks,
+    extract_citations_from_text,
+)
 from src.rag.context_assembler import (
     ContextAssembler,
     ContextAssemblyResult,
@@ -24,6 +29,88 @@ from src.observability.models import StageTimer, calculate_llm_cost, QueryTeleme
 from src.observability.collector import get_telemetry_collector
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_rel_path(path: str) -> str:
+    """Normalize a file path while preserving leading dotfiles (e.g. .github/...)."""
+    normalized = path.strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized.lstrip("/")
+
+
+def _normalize_repo_name(repo: str) -> str:
+    """Normalize repository identifiers for case-insensitive and suffix comparison."""
+    cleaned = repo.strip().replace("\\", "/").rstrip("/")
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.lstrip("/")
+    if cleaned.lower().endswith(".git"):
+        cleaned = cleaned[:-4]
+    return cleaned.lower()
+
+
+def _repos_match(cit_repo: str | None, chunk_repo: str | None) -> bool:
+    """Return True when repos match (allowing case differences and short vs owner/repo names)."""
+    if not cit_repo or not chunk_repo:
+        return True
+    norm_cit = _normalize_repo_name(cit_repo)
+    norm_chunk = _normalize_repo_name(chunk_repo)
+    if not norm_cit or not norm_chunk:
+        return True
+    return (
+        norm_cit == norm_chunk
+        or norm_cit.endswith("/" + norm_chunk)
+        or norm_chunk.endswith("/" + norm_cit)
+    )
+
+
+def _score_citation_chunk_match(
+    cit_start: int | None,
+    cit_end: int | None,
+    chunk: dict[str, Any],
+) -> tuple[int, int, int, int]:
+    """
+    Score how well a chunk's line range matches a citation's line range.
+    Higher tuple values indicate a better match:
+    - Tier 2: overlapping line range (prefer larger overlap, closer start, tighter span)
+    - Tier 1: chunk lacks line metadata (path-only fallback)
+    - Tier 0: disjoint known line range (prefer smallest gap)
+    """
+    if cit_start is None:
+        return (1, 0, 0, 0)
+
+    q_start = cit_start
+    q_end = cit_start if cit_end is None else cit_end
+    if q_start > q_end:
+        q_start, q_end = q_end, q_start
+
+    meta = chunk.get("metadata")
+    raw_c_start = chunk.get("start_line")
+    if raw_c_start is None and isinstance(meta, dict):
+        raw_c_start = meta.get("start_line")
+    raw_c_end = chunk.get("end_line")
+    if raw_c_end is None and isinstance(meta, dict):
+        raw_c_end = meta.get("end_line")
+
+    c_start = _safe_line_number(raw_c_start)
+    c_end = _safe_line_number(raw_c_end)
+    if c_start is None and c_end is None:
+        return (1, 0, 0, 0)
+    if c_start is None:
+        c_start = c_end
+    elif c_end is None:
+        c_end = c_start
+    assert c_start is not None and c_end is not None
+    if c_start > c_end:
+        c_start, c_end = c_end, c_start
+
+    overlap = min(q_end, c_end) - max(q_start, c_start) + 1
+    if overlap > 0:
+        return (2, overlap, -abs(c_start - q_start), -(c_end - c_start))
+
+    gap = max(q_start - c_end, c_start - q_end)
+    return (0, -gap, 0, 0)
 
 
 @dataclass
@@ -290,7 +377,8 @@ class RAGEngine:
     ) -> tuple[list[Citation], float]:
         """
         Extract citations from generated text, falling back to top source chunks if none found.
-        Enriches in-text citations with repository, language, and snippet metadata from selected chunks.
+        Enriches in-text citations with repository, language, and snippet metadata from the
+        best matching selected chunk (matching path, repo, and overlapping line range).
         Returns (citations, citation_resolution_latency_ms).
         """
         timer = StageTimer().start()
@@ -299,37 +387,57 @@ class RAGEngine:
             citations = in_text_citations
             if selected_chunks:
                 for cit in citations:
+                    norm_cit_path = _normalize_rel_path(cit.path).lower()
+                    if not norm_cit_path:
+                        continue
+
+                    best_chunk: dict[str, Any] | None = None
+                    best_score: tuple[int, int, int, int] | None = None
+
                     for chunk in selected_chunks:
-                        chunk_path = chunk.get("path") or (chunk.get("metadata", {}) or {}).get("path")
+                        meta = chunk.get("metadata")
+                        chunk_path = chunk.get("path") or (
+                            meta.get("path") if isinstance(meta, dict) else None
+                        )
                         if not chunk_path:
                             continue
-                        chunk_repo = chunk.get("repo") or (chunk.get("metadata", {}) or {}).get("repo")
+                        norm_chunk_path = _normalize_rel_path(str(chunk_path)).lower()
+                        if not norm_chunk_path:
+                            continue
 
-                        norm_cit_path = cit.path.strip().replace("\\", "/")
-                        while norm_cit_path.startswith("./"):
-                            norm_cit_path = norm_cit_path[2:]
-                        norm_cit_path = norm_cit_path.lstrip("/")
-
-                        norm_chunk_path = str(chunk_path).strip().replace("\\", "/")
-                        while norm_chunk_path.startswith("./"):
-                            norm_chunk_path = norm_chunk_path[2:]
-                        norm_chunk_path = norm_chunk_path.lstrip("/")
+                        chunk_repo = chunk.get("repo") or (
+                            meta.get("repo") if isinstance(meta, dict) else None
+                        )
 
                         path_matches = (
-                            norm_cit_path.lower() == norm_chunk_path.lower()
-                            or norm_cit_path.lower().endswith("/" + norm_chunk_path.lower())
-                            or norm_chunk_path.lower().endswith("/" + norm_cit_path.lower())
+                            norm_cit_path == norm_chunk_path
+                            or norm_cit_path.endswith("/" + norm_chunk_path)
+                            or norm_chunk_path.endswith("/" + norm_cit_path)
                         )
-                        if path_matches:
-                            if cit.repo and chunk_repo and cit.repo != chunk_repo:
-                                continue
-                            if not cit.repo and chunk_repo:
-                                cit.repo = chunk_repo
-                            if not cit.language:
-                                cit.language = chunk.get("language") or (chunk.get("metadata", {}) or {}).get("language")
-                            if not cit.snippet:
-                                cit.snippet = chunk.get("text")
-                            break
+                        if not path_matches or not _repos_match(cit.repo, chunk_repo):
+                            continue
+
+                        score = _score_citation_chunk_match(cit.start_line, cit.end_line, chunk)
+                        if best_score is None or score > best_score:
+                            best_score = score
+                            best_chunk = chunk
+                            if cit.start_line is None:
+                                break
+
+                    if best_chunk is not None:
+                        best_meta = best_chunk.get("metadata")
+                        best_repo = best_chunk.get("repo") or (
+                            best_meta.get("repo") if isinstance(best_meta, dict) else None
+                        )
+                        best_lang = best_chunk.get("language") or (
+                            best_meta.get("language") if isinstance(best_meta, dict) else None
+                        )
+                        if not cit.repo and best_repo:
+                            cit.repo = best_repo
+                        if not cit.language and best_lang:
+                            cit.language = best_lang
+                        if not cit.snippet:
+                            cit.snippet = best_chunk.get("text")
         else:
             citations = citations_from_chunks(selected_chunks)
         citations_ms = timer.stop()
