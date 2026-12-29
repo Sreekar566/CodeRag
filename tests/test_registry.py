@@ -219,3 +219,44 @@ def test_update_status_clears_error_on_recovery():
     recovered = reg.get("org/app")
     assert recovered.status == "ready"
     assert recovered.error is None
+
+
+def test_registry_returns_isolated_metadata_snapshots():
+    reg = RepoRegistry(storage_path=None)
+    original = RepositoryMetadata(
+        owner="org",
+        repo="snap",
+        collection_name="org_snap",
+        commit_sha="sha1",
+        file_shas={"a.py": "blob1"},
+        status="ready",
+        metadata={"audit_log": {"kept": 1}},
+    )
+    reg.register(original)
+
+    # Mutating caller's original object must not corrupt registry state
+    original.status = "failed"
+    original.file_shas["b.py"] = "blob2"
+    original.metadata["audit_log"]["kept"] = 999
+
+    snap = reg.get("org/snap")
+    assert snap is not None
+    assert snap.status == "ready"
+    assert snap.file_shas == {"a.py": "blob1"}
+    assert snap.metadata == {"audit_log": {"kept": 1}}
+
+    # Subsequent registry update_status must not mutate previously fetched snapshot
+    reg.update_status("org", "snap", status="indexing")
+    assert snap.status == "ready"
+    assert reg.get("org/snap").status == "indexing"
+
+    # Mutating snapshot returned by get() or list_repos() must not mutate internal state
+    snap.file_shas["c.py"] = "blob3"
+    listed = reg.list_repos()
+    listed[0].status = "corrupted"
+    listed[0].metadata["audit_log"]["kept"] = 0
+
+    fresh = reg.get("org/snap")
+    assert fresh.status == "indexing"
+    assert fresh.file_shas == {"a.py": "blob1"}
+    assert fresh.metadata == {"audit_log": {"kept": 1}}

@@ -655,4 +655,60 @@ def test_incremental_indexer_forwards_branch_ref_to_content_fetch(
     mock_get_content.assert_called_once_with("org", "repo", "feature.py", "tok_dev", ref="develop")
 
 
+@patch("src.registry.incremental.get_latest_commit_sha")
+@patch("src.registry.incremental.get_repo_tree")
+@patch("src.registry.incremental.audit_filter_files")
+@patch("src.registry.incremental.get_file_content")
+def test_incremental_indexer_delta_unchanged_not_broken_by_indexing_status(
+    mock_get_content, mock_audit_filter, mock_get_tree, mock_get_sha
+):
+    """
+    Regression test: update_status(..., status='indexing') must not mutate prev_meta
+    in place before _determine_changes_and_cleanup checks prev_meta.status == 'ready'.
+    When both stored and latest commit_sha are None and no file SHAs changed,
+    the indexer must return 'unchanged' and restore registry status to 'ready'.
+    """
+    from src.observability.models import IngestionAuditLog
+    from src.registry.models import RepositoryMetadata
+
+    store = InMemoryVectorStore()
+    registry = RepoRegistry(storage_path=None)
+    registry.register(
+        RepositoryMetadata(
+            owner="org",
+            repo="unchanged",
+            collection_name="org_unchanged",
+            branch="main",
+            commit_sha=None,
+            indexed_at="2026-01-01T00:00:00+00:00",
+            file_count=1,
+            chunk_count=1,
+            file_shas={"app.py": "sha_app_1"},
+            status="ready",
+        )
+    )
+
+    tree = [{"path": "app.py", "type": "blob", "sha": "sha_app_1"}]
+    mock_get_sha.side_effect = RuntimeError("Commits endpoint unavailable")
+    mock_get_tree.return_value = tree
+    mock_audit_filter.return_value = (
+        tree,
+        IngestionAuditLog(repo_id="org/unchanged", branch="main", total_scanned=1, total_kept=1),
+    )
+
+    indexer = IncrementalIndexer(vector_store=store, registry=registry)
+    res = indexer.index_repository(owner="org", repo="unchanged", branch="main")
+
+    assert res.status == "unchanged"
+    assert res.files_processed == 0
+    assert res.chunks_stored == 0
+    assert res.files_unchanged == 1
+    mock_get_content.assert_not_called()
+
+    meta_after = registry.get("org/unchanged")
+    assert meta_after is not None
+    assert meta_after.status == "ready"
+    assert meta_after.indexed_at == "2026-01-01T00:00:00+00:00"
+
+
 

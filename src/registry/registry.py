@@ -4,6 +4,7 @@ Supports persistent JSON storage with atomic writes or in-memory operation for t
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import os
@@ -118,7 +119,7 @@ class RepoRegistry:
         """
         with self._lock:
             key = _normalize_repo_id(metadata.owner, metadata.repo)
-            self._repos[key] = metadata
+            self._repos[key] = copy.deepcopy(metadata)
             self._save()
 
     def get(self, owner_or_id: str, repo: str | None = None) -> RepositoryMetadata | None:
@@ -127,14 +128,15 @@ class RepoRegistry:
         """
         with self._lock:
             key = _normalize_repo_id(owner_or_id, repo)
-            return self._repos.get(key)
+            meta = self._repos.get(key)
+            return copy.deepcopy(meta) if meta is not None else None
 
     def list_repos(self) -> list[RepositoryMetadata]:
         """
         List all registered repositories.
         """
         with self._lock:
-            return list(self._repos.values())
+            return [copy.deepcopy(meta) for meta in self._repos.values()]
 
     def delete(self, owner_or_id: str, repo: str | None = None) -> bool:
         """
