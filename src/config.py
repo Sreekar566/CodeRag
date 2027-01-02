@@ -4,15 +4,59 @@ Powered by Pydantic Settings (BaseSettings) and dotenv support.
 """
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
+from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 VALID_LOG_LEVELS: set[str] = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 VALID_LOG_FORMATS: set[str] = {"text", "json"}
 VALID_LLM_PROVIDERS: set[str] = {"gemini", "fake"}
+_COLLECTION_NAME_PATTERN = re.compile(r"[a-zA-Z0-9_-]+")
+
+
+def validate_http_url(
+    value: str,
+    field_name: str = "url",
+    *,
+    strip_trailing_slash: bool = False,
+) -> str:
+    """
+    Validate that a URL uses http:// or https://, has no embedded whitespace or
+    control characters, includes a hostname, and specifies a valid port (1-65535).
+    """
+    raw = value.strip()
+    try:
+        parsed = urlsplit(raw)
+    except ValueError as exc:
+        raise ValueError(f"Invalid {field_name} '{value}'. Malformed URL: {exc}") from exc
+
+    if parsed.scheme.lower() not in ("http", "https") or not raw.lower().startswith(
+        ("http://", "https://")
+    ):
+        raise ValueError(
+            f"Invalid {field_name} '{value}'. Must start with 'http://' or 'https://'"
+        )
+    if any(ch.isspace() or ord(ch) < 32 for ch in raw):
+        raise ValueError(
+            f"Invalid {field_name} '{value}'. URL must not contain whitespace or control characters."
+        )
+    if not parsed.hostname:
+        raise ValueError(
+            f"Invalid {field_name} '{value}'. URL must include a valid hostname."
+        )
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(
+            f"Invalid {field_name} '{value}'. URL port must be an integer between 1 and 65535."
+        ) from exc
+    if port is not None and not (1 <= port <= 65535):
+        raise ValueError(
+            f"Invalid {field_name} '{value}'. URL port must be between 1 and 65535, got {port}."
+        )
+    return raw.rstrip("/") if strip_trailing_slash else raw
 
 
 class Settings(BaseSettings):
@@ -171,12 +215,48 @@ class Settings(BaseSettings):
     # -------------------------------------------------------------------------
     # Field Validators
     # -------------------------------------------------------------------------
+    @field_validator(
+        "port",
+        "workers",
+        "chunk_size",
+        "chunk_overlap",
+        "boundary_search_window",
+        "max_context_tokens",
+        "storage_batch_size",
+        mode="before",
+    )
+    @classmethod
+    def reject_bool_for_int(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            raise ValueError(f"Expected an integer, got boolean {v!r}")
+        return v
+
+    @field_validator("app_name")
+    @classmethod
+    def validate_app_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("app_name cannot be empty or whitespace")
+        return cleaned
+
+    @field_validator("app_version")
+    @classmethod
+    def validate_app_version(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("app_version cannot be empty or whitespace")
+        return cleaned
+
     @field_validator("host")
     @classmethod
     def validate_host(cls, v: str) -> str:
         cleaned = v.strip()
         if not cleaned:
             raise ValueError("host cannot be empty or whitespace")
+        if any(ch.isspace() or ord(ch) < 32 for ch in cleaned):
+            raise ValueError(
+                f"Invalid host '{v}'. Host must not contain whitespace or control characters."
+            )
         return cleaned
 
     @field_validator("port")
@@ -196,12 +276,7 @@ class Settings(BaseSettings):
     @field_validator("api_base_url")
     @classmethod
     def validate_api_base_url(cls, v: str) -> str:
-        cleaned = v.strip()
-        if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
-            raise ValueError(
-                f"Invalid api_base_url '{v}'. Must start with 'http://' or 'https://'"
-            )
-        return cleaned
+        return validate_http_url(v, field_name="api_base_url", strip_trailing_slash=False)
 
     @field_validator("chroma_persist_directory")
     @classmethod
@@ -233,9 +308,13 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"default_collection_name length must be between 3 and 63 characters, got {len(cleaned)}"
             )
-        if not re.match(r"^[a-zA-Z0-9_-]+$", cleaned):
+        if not _COLLECTION_NAME_PATTERN.fullmatch(cleaned):
             raise ValueError(
                 f"default_collection_name '{v}' contains invalid characters. Must be alphanumeric, underscores, or hyphens."
+            )
+        if not (cleaned[0].isalnum() and cleaned[-1].isalnum()):
+            raise ValueError(
+                f"default_collection_name '{v}' must start and end with an alphanumeric character."
             )
         return cleaned
 
@@ -280,12 +359,7 @@ class Settings(BaseSettings):
     @field_validator("github_api_base")
     @classmethod
     def validate_github_api_base(cls, v: str) -> str:
-        cleaned = v.strip().rstrip("/")
-        if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
-            raise ValueError(
-                f"Invalid github_api_base '{v}'. Must start with 'http://' or 'https://'"
-            )
-        return cleaned
+        return validate_http_url(v, field_name="github_api_base", strip_trailing_slash=True)
 
     @field_validator("log_level")
     @classmethod

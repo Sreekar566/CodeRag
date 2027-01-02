@@ -485,5 +485,91 @@ def test_cli_and_ui_settings_and_input_validation(monkeypatch, capsys):
         ui_parse_args(["--port", "70000"])
     with pytest.raises(SystemExit):
         ui_parse_args(["--api-url", "ftp://invalid"])
+    with pytest.raises(SystemExit):
+        ui_parse_args(["--api-url", "http://"])
+    with pytest.raises(SystemExit):
+        ui_parse_args(["--api-url", "http://localhost:abc"])
+
+
+@pytest.mark.parametrize(
+    "bad_url,expected_msg",
+    [
+        ("http://", "valid hostname"),
+        ("https:///", "valid hostname"),
+        ("http://user@:8000", "valid hostname"),
+        ("http://localhost:abc", "port must be an integer"),
+        ("http://localhost:0", "between 1 and 65535"),
+        ("http://localhost:70000", "between 1 and 65535"),
+        ("http://bad host:8000", "whitespace or control"),
+        ("http://localhost:8000/\nfoo", "whitespace or control"),
+        ("http://[invalid", "Malformed URL"),
+        ("ftp://api.example.com", "Must start with 'http://' or 'https://'"),
+    ],
+)
+def test_strict_url_validation_rejects_malformed_urls(bad_url, expected_msg):
+    """Verify api_base_url and github_api_base reject malformed HTTP(S) URLs."""
+    with pytest.raises(ValidationError) as api_exc:
+        Settings(api_base_url=bad_url)
+    assert expected_msg in str(api_exc.value)
+
+    with pytest.raises(ValidationError) as gh_exc:
+        Settings(github_api_base=bad_url)
+    assert expected_msg in str(gh_exc.value)
+
+
+def test_strict_url_validation_accepts_ipv6_and_uppercase_scheme():
+    """Verify valid IPv6 and uppercase-scheme HTTP(S) URLs pass validation."""
+    s = Settings(
+        api_base_url="http://[::1]:8000/",
+        github_api_base="HTTPS://api.github.com/",
+    )
+    assert s.api_base_url == "http://[::1]:8000/"
+    assert s.github_api_base == "HTTPS://api.github.com"
+
+
+@pytest.mark.parametrize("bad_name", ["---", "_codebase", "codebase-", "a__b-"])
+def test_default_collection_name_requires_alphanumeric_boundaries(bad_name):
+    """Verify default_collection_name starts and ends with an alphanumeric character."""
+    with pytest.raises(ValidationError) as exc:
+        Settings(default_collection_name=bad_name)
+    assert "must start and end with an alphanumeric character" in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "field,bad_value",
+    [
+        ("port", True),
+        ("workers", False),
+        ("chunk_size", True),
+        ("chunk_overlap", False),
+        ("boundary_search_window", True),
+        ("max_context_tokens", True),
+        ("storage_batch_size", True),
+    ],
+)
+def test_integer_settings_reject_booleans(field, bad_value):
+    """Verify boolean values are rejected instead of coerced to 0/1 for int settings."""
+    with pytest.raises(ValidationError) as exc:
+        Settings(**{field: bad_value})
+    assert "got boolean" in str(exc.value)
+
+
+def test_app_metadata_and_host_whitespace_validation():
+    """Verify app_name, app_version, and host reject blank or whitespace-corrupted values."""
+    with pytest.raises(ValidationError) as exc:
+        Settings(app_name="   ")
+    assert "app_name cannot be empty or whitespace" in str(exc.value)
+
+    with pytest.raises(ValidationError) as exc:
+        Settings(app_version="")
+    assert "app_version cannot be empty or whitespace" in str(exc.value)
+
+    with pytest.raises(ValidationError) as exc:
+        Settings(host="127.0.0.1 8000")
+    assert "Host must not contain whitespace or control characters" in str(exc.value)
+
+    with pytest.raises(ValidationError) as exc:
+        Settings(host="127.0.0.1\n0")
+    assert "Host must not contain whitespace or control characters" in str(exc.value)
 
 

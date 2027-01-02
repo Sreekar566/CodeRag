@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from src.config import get_settings
+from src.config import get_settings, validate_http_url
 
 
 def _get_default_api_url() -> str:
@@ -37,10 +37,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     if not (1 <= args.port <= 65535):
         parser.error(f"--port must be between 1 and 65535, got {args.port}")
-    cleaned_url = args.api_url.strip()
-    if not (cleaned_url.startswith("http://") or cleaned_url.startswith("https://")):
-        parser.error(f"--api-url must start with 'http://' or 'https://', got '{args.api_url}'")
-    args.api_url = cleaned_url
+    try:
+        args.api_url = validate_http_url(args.api_url, field_name="--api-url")
+    except ValueError as exc:
+        parser.error(str(exc))
     return args
 
 
