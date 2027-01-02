@@ -415,19 +415,23 @@ class IncrementalIndexer:
         force: bool = False,
         embedder_model: Any = None,
         chunk_fn: Callable[[str, str], list[dict]] = chunk_text,
+        lock_already_held: bool = False,
     ) -> IncrementalIndexResult:
         """
         Incrementally index a repository.
         If the repo is already indexed and unchanged at the latest commit, re-indexing is skipped.
         If files were modified or deleted, only the delta is processed and synchronized.
+        If lock_already_held is True, assumes the caller holds the per-repository lock
+        in self.registry and leaves lock release to the caller.
         """
         target_collection = self._resolve_target_collection(owner, repo, collection_name)
         resolved_branch = self._resolve_branch(owner, repo, token, branch)
 
-        # Concurrency control: acquire per-repository lock
-        locked = self.registry.acquire_repo_lock(owner, repo, blocking=True)
-        if not locked:
-            raise RuntimeError(f"Could not acquire lock for repository {owner}/{repo}; indexing already in progress.")
+        # Concurrency control: acquire per-repository lock unless caller already holds it
+        if not lock_already_held:
+            locked = self.registry.acquire_repo_lock(owner, repo, blocking=True)
+            if not locked:
+                raise RuntimeError(f"Could not acquire lock for repository {owner}/{repo}; indexing already in progress.")
 
         try:
             # Step 1 & 2: Remote commit detection and fast-path check
@@ -575,7 +579,8 @@ class IncrementalIndexer:
             self.registry.update_status(owner, repo, status="failed", error=str(e))
             raise
         finally:
-            self.registry.release_repo_lock(owner, repo)
+            if not lock_already_held:
+                self.registry.release_repo_lock(owner, repo)
 
 
 def index_repository_incremental(

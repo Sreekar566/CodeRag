@@ -26,24 +26,31 @@ def _execute_background_indexing(
     indexer: IncrementalIndexer,
     req: IndexRequest,
     request_id: str = "",
+    lock_registry: RepoRegistry | None = None,
+    lock_already_held: bool = False,
 ) -> None:
     """Worker function executed by FastAPI BackgroundTasks."""
     token = set_current_request_id(request_id) if request_id else None
     try:
         logger.info(f"Starting background indexing for {req.owner}/{req.repo}@{req.branch}")
         try:
-            indexer.index_repository(
-                owner=req.owner,
-                repo=req.repo,
-                token=req.token,
-                branch=req.branch,
-                collection_name=req.collection_name,
-                force=req.force,
-            )
+            kwargs = {
+                "owner": req.owner,
+                "repo": req.repo,
+                "token": req.token,
+                "branch": req.branch,
+                "collection_name": req.collection_name,
+                "force": req.force,
+            }
+            if lock_already_held:
+                kwargs["lock_already_held"] = True
+            indexer.index_repository(**kwargs)
             logger.info(f"Background indexing completed for {req.owner}/{req.repo}")
         except Exception as e:
             logger.error(f"Background indexing failed for {req.owner}/{req.repo}: {e}", exc_info=True)
     finally:
+        if lock_registry is not None:
+            lock_registry.release_repo_lock(req.owner, req.repo)
         if token is not None:
             reset_current_request_id(token)
 
@@ -76,21 +83,33 @@ def index_repository(
         request.collection_name or f"{owner}_{repo}"
     )
 
-    # Check if indexing is already active for this repo
+    # Acquire per-repo lock without blocking and hold it until indexing finishes
+    # (or until the background task exits) to avoid TOCTOU races between check and execution.
     can_lock = registry.acquire_repo_lock(owner, repo, blocking=False)
     if not can_lock:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Repository '{owner}/{repo}' is currently being indexed by another process.",
         )
-    registry.release_repo_lock(owner, repo)
 
-    # Handle background indexing
+    use_caller_lock = getattr(indexer, "registry", None) is registry
+
+    # Handle background indexing (transfers lock ownership to background task)
     if request.background:
-        # Mark repo as indexing in registry
-        registry.update_status(owner, repo, status="indexing")
-        request_id = get_current_request_id()
-        background_tasks.add_task(_execute_background_indexing, indexer, request, request_id)
+        try:
+            registry.update_status(owner, repo, status="indexing")
+            request_id = get_current_request_id()
+            background_tasks.add_task(
+                _execute_background_indexing,
+                indexer,
+                request,
+                request_id,
+                registry,
+                use_caller_lock,
+            )
+        except Exception:
+            registry.release_repo_lock(owner, repo)
+            raise
         response.status_code = status.HTTP_202_ACCEPTED
         return IndexResponse(
             owner=owner,
@@ -107,14 +126,17 @@ def index_repository(
 
     # Synchronous indexing
     try:
-        result = indexer.index_repository(
-            owner=owner,
-            repo=repo,
-            token=request.token,
-            branch=request.branch,
-            collection_name=request.collection_name,
-            force=request.force,
-        )
+        index_kwargs = {
+            "owner": owner,
+            "repo": repo,
+            "token": request.token,
+            "branch": request.branch,
+            "collection_name": request.collection_name,
+            "force": request.force,
+        }
+        if use_caller_lock:
+            index_kwargs["lock_already_held"] = True
+        result = indexer.index_repository(**index_kwargs)
     except RuntimeError as e:
         if "indexing already in progress" in str(e).lower():
             raise HTTPException(
@@ -134,6 +156,8 @@ def index_repository(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to index repository '{owner}/{repo}': {err_msg}",
         )
+    finally:
+        registry.release_repo_lock(owner, repo)
 
     return IndexResponse(
         owner=result.owner,

@@ -711,4 +711,56 @@ def test_incremental_indexer_delta_unchanged_not_broken_by_indexing_status(
     assert meta_after.indexed_at == "2026-01-01T00:00:00+00:00"
 
 
+@patch("src.registry.incremental.get_latest_commit_sha")
+@patch("src.registry.incremental.get_repo_tree")
+@patch("src.registry.incremental.audit_filter_files")
+@patch("src.registry.incremental.get_file_content")
+def test_incremental_indexer_lock_already_held(
+    mock_get_content, mock_audit_filter, mock_get_tree, mock_get_sha
+):
+    """
+    When lock_already_held=True, index_repository must neither re-acquire the
+    non-reentrant repo lock (avoiding deadlock) nor release the caller's lock.
+    """
+    from src.observability.models import IngestionAuditLog
+
+    store = InMemoryVectorStore()
+    registry = RepoRegistry(storage_path=None)
+    assert registry.acquire_repo_lock("org", "held", blocking=False) is True
+
+    try:
+        mock_get_sha.return_value = "commit_held"
+        tree = [{"path": "app.py", "type": "blob", "sha": "sha_1"}]
+        mock_get_tree.return_value = tree
+        mock_audit_filter.return_value = (
+            tree,
+            IngestionAuditLog(repo_id="org/held", branch="main", total_scanned=1, total_kept=1),
+        )
+        mock_get_content.return_value = "x = 1\n"
+
+        mock_model = MagicMock()
+        mock_model.encode.side_effect = lambda texts: np.array([[0.1, 0.2] for _ in texts])
+
+        indexer = IncrementalIndexer(
+            vector_store=store,
+            registry=registry,
+            embedder_model=mock_model,
+        )
+        res = indexer.index_repository(
+            owner="org",
+            repo="held",
+            branch="main",
+            lock_already_held=True,
+        )
+
+        assert res.status == "created"
+        # Caller's lock must still be held after index_repository returns
+        assert registry.acquire_repo_lock("org", "held", blocking=False) is False
+    finally:
+        registry.release_repo_lock("org", "held")
+
+    assert registry.acquire_repo_lock("org", "held", blocking=False) is True
+    registry.release_repo_lock("org", "held")
+
+
 

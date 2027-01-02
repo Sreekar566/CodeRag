@@ -310,6 +310,131 @@ def test_index_repo_background(api_client, mock_github):
     assert "initiated in the background" in data["message"]
 
 
+def test_index_repo_background_holds_lock_until_completion(api_client):
+    """
+    Regression test: background POST /index must keep the repo lock held between
+    returning 202 and the background task finishing (including on failure) so
+    concurrent requests receive 409 Conflict instead of queuing duplicate jobs.
+    """
+    from fastapi import BackgroundTasks, Response
+    from src.api.models import IndexRequest
+    from src.api.routes.index import index_repository
+    from src.registry.incremental import IncrementalIndexer
+
+    registry = api_client.app_registry
+    indexer = IncrementalIndexer(vector_store=api_client.app_storage, registry=registry)
+    bg_tasks = BackgroundTasks()
+    req = IndexRequest(owner="testorg", repo="bglockrepo", background=True)
+    resp = Response()
+
+    result = index_repository(
+        request=req,
+        response=resp,
+        background_tasks=bg_tasks,
+        indexer=indexer,
+        registry=registry,
+    )
+    assert resp.status_code == 202
+    assert result.status == "indexing"
+
+    # Before the background task runs, the lock must still be held -> 409 Conflict
+    conflict_res = api_client.post(
+        "/index",
+        json={"owner": "testorg", "repo": "bglockrepo", "background": True},
+    )
+    assert conflict_res.status_code == 409
+
+    # Executing the queued background task releases the lock even if indexing raises
+    with patch.object(indexer, "index_repository", side_effect=RuntimeError("boom")) as mock_idx:
+        for task in bg_tasks.tasks:
+            task.func(*task.args, **task.kwargs)
+        mock_idx.assert_called_once()
+        assert mock_idx.call_args.kwargs.get("lock_already_held") is True
+
+    # After background task completes, the lock must be released
+    assert registry.acquire_repo_lock("testorg", "bglockrepo", blocking=False) is True
+    registry.release_repo_lock("testorg", "bglockrepo")
+
+
+def test_index_repo_background_releases_lock_if_scheduling_fails(api_client):
+    """Lock must not leak if scheduling a background task raises before execution."""
+    from fastapi import BackgroundTasks, Response
+    from src.api.models import IndexRequest
+    from src.api.routes.index import index_repository
+    from src.registry.incremental import IncrementalIndexer
+
+    registry = api_client.app_registry
+    indexer = IncrementalIndexer(vector_store=api_client.app_storage, registry=registry)
+    bg_tasks = BackgroundTasks()
+    req = IndexRequest(owner="testorg", repo="schedfail", background=True)
+
+    with patch.object(bg_tasks, "add_task", side_effect=RuntimeError("queue full")):
+        with pytest.raises(RuntimeError, match="queue full"):
+            index_repository(
+                request=req,
+                response=Response(),
+                background_tasks=bg_tasks,
+                indexer=indexer,
+                registry=registry,
+            )
+
+    assert registry.acquire_repo_lock("testorg", "schedfail", blocking=False) is True
+    registry.release_repo_lock("testorg", "schedfail")
+
+
+def test_index_repo_sync_holds_lock_during_execution(api_client, mock_github):
+    """Concurrent POST /index during sync indexing must get 409 instead of blocking."""
+    import threading
+    from src.api.dependencies import get_indexer
+    from src.registry.incremental import IncrementalIndexer
+
+    entered = threading.Event()
+    proceed = threading.Event()
+    real_indexer = IncrementalIndexer(
+        vector_store=api_client.app_storage,
+        registry=api_client.app_registry,
+    )
+    original_index = real_indexer.index_repository
+
+    def _blocking_index(*args, **kwargs):
+        assert kwargs.get("lock_already_held") is True
+        entered.set()
+        assert proceed.wait(timeout=5)
+        return original_index(*args, **kwargs)
+
+    api_client.app.dependency_overrides[get_indexer] = lambda: real_indexer
+    first_response: dict[str, object] = {}
+
+    try:
+        with patch.object(real_indexer, "index_repository", side_effect=_blocking_index):
+            t = threading.Thread(
+                target=lambda: first_response.update(
+                    status=api_client.post(
+                        "/index",
+                        json={"owner": "testorg", "repo": "synclock"},
+                    ).status_code
+                )
+            )
+            t.start()
+            assert entered.wait(timeout=5)
+
+            # Second request while first holds the lock must fail fast with 409
+            conflict = api_client.post(
+                "/index",
+                json={"owner": "testorg", "repo": "synclock"},
+            )
+            assert conflict.status_code == 409
+
+            proceed.set()
+            t.join(timeout=5)
+            assert first_response.get("status") == 200
+    finally:
+        api_client.app.dependency_overrides.pop(get_indexer, None)
+
+    assert api_client.app_registry.acquire_repo_lock("testorg", "synclock", blocking=False) is True
+    api_client.app_registry.release_repo_lock("testorg", "synclock")
+
+
 # ============================================================================
 # Query Endpoint Tests
 # ============================================================================
